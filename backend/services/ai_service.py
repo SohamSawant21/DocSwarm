@@ -1,4 +1,5 @@
 import os
+import json
 import uuid
 import asyncio
 import chromadb
@@ -6,8 +7,9 @@ from typing import List, Dict, Any
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
-from utils.models import CodeChunk
+from utils.models import CodeChunk, BatchAuditResponse
 
 load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -42,6 +44,7 @@ async def get_embeddings_async(texts: List[str]) -> List[List[float]]:
 class VectorSearchIndex:
     def __init__(self, session_id: str):
         self.session_id = session_id
+        self.chunk_count = 0
 
     async def add_chunks_async(self, chunks: List[CodeChunk]):
         if not chunks:
@@ -73,6 +76,7 @@ class VectorSearchIndex:
                         metadatas=metadatas
                     )
                 await asyncio.to_thread(_upsert)
+                self.chunk_count += len(batch_chunks)
 
         tasks = []
         for i in range(0, len(corpus), batch_size):
@@ -86,6 +90,26 @@ class VectorSearchIndex:
                 print(f"Batch processing error: {res}")
 
     async def search_async(self, query: str, top_k: int = 5) -> List[CodeChunk]:
+        if top_k <= 0:
+            return []
+
+        available_count = self.chunk_count
+        if available_count == 0:
+            def _count():
+                existing = collection.get(where={"session_id": self.session_id}, include=[])
+                return len(existing.get("ids") or [])
+
+            try:
+                available_count = await asyncio.to_thread(_count)
+            except Exception as e:
+                print(f"ChromaDB count error: {e}")
+                return []
+
+        if available_count == 0:
+            return []
+
+        n_results = min(top_k, available_count)
+
         try:
             query_emb = await get_embeddings_async([query])
         except Exception as e:
@@ -95,7 +119,7 @@ class VectorSearchIndex:
         def _query():
             return collection.query(
                 query_embeddings=query_emb,
-                n_results=top_k,
+                n_results=n_results,
                 where={"session_id": self.session_id}
             )
             
@@ -150,9 +174,6 @@ async def call_gemini_async(model_name: str, contents: list, system_instruction:
                 )
             )
         return await asyncio.to_thread(_call)
-import json
-from pydantic import ValidationError
-from utils.models import BatchAuditResponse
 
 AUDIT_SYSTEM_PROMPT = """You are DocSwarm AI, an elite Code Security Auditor.
 Your objective is to review the provided files for security flaws, code smells, and anti-patterns.
@@ -172,6 +193,8 @@ You are given a batch of files that were flagged by a deterministic static-analy
     retry=retry_if_exception_type(Exception)
 )
 async def call_gemini_audit_async(contents: list):
+    if not client:
+        return None
     async with chat_semaphore:
         def _call():
             return client.models.generate_content(
@@ -187,13 +210,15 @@ async def call_gemini_audit_async(contents: list):
         return await asyncio.to_thread(_call)
 
 async def process_audit_batch(files_chunk: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    if not client:
+        return []
     content_str = "Please audit the following files:\n\n"
     for file in files_chunk:
         content_str += f"--- FILE PATH: {file['path']} ---\n{file['content']}\n\n"
         
     try:
         response = await call_gemini_audit_async([content_str])
-        if not response.text:
+        if not response or not response.text:
             return []
             
         data = json.loads(response.text)
@@ -239,7 +264,7 @@ async def run_audit_pipeline(extract_dir: str, files_data: Dict[str, Any]) -> Di
             except Exception:
                 pass
 
-    if not flagged_files:
+    if not flagged_files or not client:
         return final_audit_results
         
     MAX_CHARS_PER_BATCH = 150000

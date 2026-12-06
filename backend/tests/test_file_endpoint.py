@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from main import app, sessions
 import os
+import shutil
 import tempfile
 import uuid
 
@@ -37,7 +38,7 @@ def test_file_endpoint():
         f.write(b'0' * (11 * 1024 * 1024))
         
     # File outside extract_dir (to test traversal)
-    outside_file_path = os.path.abspath(os.path.join(extract_dir, "..", "outside.txt"))
+    outside_file_path = os.path.abspath(os.path.join(extract_dir, "..", f"outside_{session_id}.txt"))
     with open(outside_file_path, "w", encoding="utf-8") as f:
         f.write("secret outside content")
 
@@ -45,76 +46,80 @@ def test_file_endpoint():
         "extract_dir": extract_dir
     }
 
-    # Test Cases
-    
-    # TC1: Valid session ID and valid file path
-    response = client.get(f"/api/file/{session_id}?filepath=src/main.ts")
-    assert response.status_code == 200
-    assert response.json() == {"content": "console.log('Hello World');"}
-    print("[OK] Valid session ID and valid file path")
-    
-    # TC2: Invalid session ID
-    response = client.get("/api/file/invalid-session-id?filepath=src/main.ts")
-    assert response.status_code == 404
-    print("[OK] Invalid session ID")
-    
-    # TC3: Valid session with nonexistent file
-    response = client.get(f"/api/file/{session_id}?filepath=src/missing.ts")
-    assert response.status_code == 404
-    print("[OK] Valid session with nonexistent file")
-    
-    # TC4: Root-level file
-    root_file_path = os.path.join(extract_dir, "root.txt")
-    with open(root_file_path, "w", encoding="utf-8") as f:
-        f.write("root file")
-    response = client.get(f"/api/file/{session_id}?filepath=root.txt")
-    assert response.status_code == 200
-    assert response.json() == {"content": "root file"}
-    print("[OK] Root-level file")
+    try:
+        # Test Cases
+        
+        # TC1: Valid session ID and valid file path
+        response = client.get(f"/api/file/{session_id}?filepath=src/main.ts")
+        assert response.status_code == 200
+        assert response.json() == {"content": "console.log('Hello World');"}
+        print("[OK] Valid session ID and valid file path")
+        
+        # TC2: Invalid session ID
+        response = client.get("/api/file/invalid-session-id?filepath=src/main.ts")
+        assert response.status_code == 404
+        print("[OK] Invalid session ID")
+        
+        # TC3: Valid session with nonexistent file
+        response = client.get(f"/api/file/{session_id}?filepath=src/missing.ts")
+        assert response.status_code == 404
+        print("[OK] Valid session with nonexistent file")
+        
+        # TC4: Root-level file
+        root_file_path = os.path.join(extract_dir, "root.txt")
+        with open(root_file_path, "w", encoding="utf-8") as f:
+            f.write("root file")
+        response = client.get(f"/api/file/{session_id}?filepath=root.txt")
+        assert response.status_code == 200
+        assert response.json() == {"content": "root file"}
+        print("[OK] Root-level file")
 
-    # TC5: Deeply nested files
-    response = client.get(f"/api/file/{session_id}?filepath=a/b/c/nested.txt")
-    assert response.status_code == 200
-    assert response.json() == {"content": "nested content"}
-    print("[OK] Deeply nested files")
-    
-    # TC6: Invalid paths (empty)
-    response = client.get(f"/api/file/{session_id}?filepath=")
-    assert response.status_code == 400
-    print("[OK] Invalid paths (empty)")
-    
-    # TC7: Directory paths
-    response = client.get(f"/api/file/{session_id}?filepath=src")
-    assert response.status_code == 400
-    print("[OK] Directory paths")
+        # TC5: Deeply nested files
+        response = client.get(f"/api/file/{session_id}?filepath=a/b/c/nested.txt")
+        assert response.status_code == 200
+        assert response.json() == {"content": "nested content"}
+        print("[OK] Deeply nested files")
+        
+        # TC6: Invalid paths (empty)
+        response = client.get(f"/api/file/{session_id}?filepath=")
+        assert response.status_code == 400
+        print("[OK] Invalid paths (empty)")
+        
+        # TC7: Directory paths
+        response = client.get(f"/api/file/{session_id}?filepath=src")
+        assert response.status_code == 400
+        print("[OK] Directory paths")
 
-    # TC8: Directory traversal attempts such as ../../
-    response = client.get(f"/api/file/{session_id}?filepath=../outside.txt")
-    assert response.status_code == 403
-    print("[OK] Directory traversal attempts")
-    
-    # TC9: Absolute paths
-    # Note: On Windows, passing an absolute path like C:/... to os.path.join(extract_dir, filepath) 
-    # might resolve to C:/... directly depending on how join works, which would fail the commonpath check.
-    abs_path = os.path.abspath(outside_file_path)
-    # Using URL encoding might be needed, but requests handles it if we pass it simply
-    response = client.get(f"/api/file/{session_id}", params={"filepath": abs_path})
-    assert response.status_code == 403
-    print("[OK] Absolute paths")
-    
-    # TC10: Binary files
-    response = client.get(f"/api/file/{session_id}?filepath=image.png")
-    assert response.status_code == 400
-    assert "Cannot read binary" in response.json()["detail"]
-    print("[OK] Binary files")
-    
-    # TC11: Large text files
-    response = client.get(f"/api/file/{session_id}?filepath=large.txt")
-    assert response.status_code == 400
-    assert "too large" in response.json()["detail"]
-    print("[OK] Large text files")
-    
-    print("All tests passed!")
+        # TC8: Directory traversal attempts such as ../../
+        response = client.get(f"/api/file/{session_id}?filepath=../outside_{session_id}.txt")
+        assert response.status_code == 403
+        print("[OK] Directory traversal attempts")
+        
+        # TC9: Absolute paths
+        abs_path = os.path.abspath(outside_file_path)
+        response = client.get(f"/api/file/{session_id}", params={"filepath": abs_path})
+        assert response.status_code == 403
+        print("[OK] Absolute paths")
+        
+        # TC10: Binary files
+        response = client.get(f"/api/file/{session_id}?filepath=image.png")
+        assert response.status_code == 400
+        assert "Cannot read binary" in response.json()["detail"]
+        print("[OK] Binary files")
+        
+        # TC11: Large text files
+        response = client.get(f"/api/file/{session_id}?filepath=large.txt")
+        assert response.status_code == 400
+        assert "too large" in response.json()["detail"]
+        print("[OK] Large text files")
+        
+        print("All tests passed!")
+    finally:
+        sessions.pop(session_id, None)
+        if os.path.exists(extract_dir):
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        if os.path.exists(outside_file_path):
+            os.remove(outside_file_path)
     
 if __name__ == '__main__':
     test_file_endpoint()

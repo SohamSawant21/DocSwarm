@@ -71,8 +71,8 @@ export const useStore = create<AppState>()(
       }
       const data = await res.json();
       set({ activeFileContent: data.content });
-    } catch (err: any) {
-      if (err.name === 'AbortError') return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       set({ activeFileContent: "Error: Could not connect to backend to fetch file." });
     } finally {
       set({ isFileLoading: false });
@@ -91,7 +91,13 @@ export const useStore = create<AppState>()(
         throw new Error("Session expired or not ready");
       }
     } catch (err) {
-      set({ currentTaskId: null, graphData: null });
+      set({
+        currentTaskId: null,
+        graphData: null,
+        selectedNodeId: null,
+        activeFileContent: null,
+        isFileLoading: false
+      });
       throw err;
     } finally {
       set({ isRestoring: false });

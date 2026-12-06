@@ -17,6 +17,8 @@ def chunk_file(file_path: str, content: str, chunk_size: int = 50, overlap: int 
         end = min(start + chunk_size, len(lines))
         chunk_content = "\n".join(lines[start:end])
         chunks.append(CodeChunk(file_path, chunk_content, start + 1, end))
+        if end >= len(lines):
+            break
         start += (chunk_size - overlap)
         
     return chunks

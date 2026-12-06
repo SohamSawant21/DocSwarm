@@ -4,13 +4,29 @@ from typing import Optional
 
 MAX_GITHUB_DOWNLOAD_SIZE = 50 * 1024 * 1024  # 50 MB
 
+async def _stream_archive(client: httpx.AsyncClient, archive_url: str, dest_path: str) -> int:
+    async with client.stream("GET", archive_url, timeout=30.0) as response:
+        if response.status_code == 404:
+            return 404
+        response.raise_for_status()
+
+        downloaded_size = 0
+        with open(dest_path, "wb") as f:
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                downloaded_size += len(chunk)
+                if downloaded_size > MAX_GITHUB_DOWNLOAD_SIZE:
+                    raise Exception("Repository exceeds the 50 MB limit.")
+                f.write(chunk)
+        return response.status_code
+
+
 async def download_github_repo(owner: str, repo: str, dest_path: str) -> None:
     """
     Downloads a GitHub repository as a ZIP file.
     Enforces a strict 50 MB streaming abort constraint.
     """
     api_url = f"https://api.github.com/repos/{owner}/{repo}"
-    default_branch = "master" # Fallback
+    default_branch = "main"  # Fallback
     
     try:
         async with httpx.AsyncClient(follow_redirects=True) as client:
@@ -24,31 +40,27 @@ async def download_github_repo(owner: str, repo: str, dest_path: str) -> None:
                 
                 if meta_response.status_code == 200:
                     meta_data = meta_response.json()
-                    default_branch = meta_data.get("default_branch", "master")
+                    default_branch = meta_data.get("default_branch") or "main"
                 else:
                     # Fallback for unexpected non-success codes
-                    default_branch = "master"
+                    default_branch = "main"
             except Exception as e:
                 if str(e) in ["Repository not found or is private.", "GitHub API rate limit exceeded or repository is inaccessible."]:
                     raise e
                 # Fallback on network timeout or connection failure during metadata fetch
-                default_branch = "master"
+                default_branch = "main"
             
-            # 2. Construct archive URL using the determined branch
-            archive_url = f"https://github.com/{owner}/{repo}/archive/refs/heads/{default_branch}.zip"
-            
-            async with client.stream("GET", archive_url, timeout=30.0) as response:
-                if response.status_code == 404:
-                    raise Exception("Repository not found or is private.")
-                response.raise_for_status()
+            # 2. Construct archive URL using the determined branch (with single fallback to master if main 404s)
+            branches_to_try = ["main", "master"] if default_branch == "main" else [default_branch]
+            status_code = 404
+            for branch in branches_to_try:
+                archive_url = f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip"
+                status_code = await _stream_archive(client, archive_url, dest_path)
+                if status_code != 404:
+                    break
 
-                downloaded_size = 0
-                with open(dest_path, "wb") as f:
-                    async for chunk in response.aiter_bytes(chunk_size=8192):
-                        downloaded_size += len(chunk)
-                        if downloaded_size > MAX_GITHUB_DOWNLOAD_SIZE:
-                            raise Exception("Repository exceeds the 50 MB limit.")
-                        f.write(chunk)
+            if status_code == 404:
+                raise Exception("Repository not found or is private.")
     except Exception as e:
         # Clean up partial download
         if os.path.exists(dest_path):

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
@@ -27,32 +27,39 @@ export default function Dashboard() {
   } = useStore();
 
   const [rightPanelWidth, setRightPanelWidth] = useState(400); // Default width
-  const isDragging = useRef(false);
+  const [isResizing, setIsResizing] = useState(false);
 
-  const handleMouseMove = (e: MouseEvent) => {
-    if (!isDragging.current) return;
-    const newWidth = window.innerWidth - e.clientX;
-    const maxWidth = Math.min(800, window.innerWidth - 300); // Leave at least 300px for main content
-    if (newWidth >= 250 && newWidth <= maxWidth) {
-      setRightPanelWidth(newWidth);
-    }
-  };
+  useEffect(() => {
+    if (!isResizing) return;
 
-  const handleMouseUp = () => {
-    isDragging.current = false;
-    document.removeEventListener("mousemove", handleMouseMove);
-    document.removeEventListener("mouseup", handleMouseUp);
-    document.body.style.cursor = "default";
-    document.body.style.userSelect = "auto";
-  };
+    const handleMouseMove = (e: MouseEvent) => {
+      const newWidth = window.innerWidth - e.clientX;
+      const maxWidth = Math.min(800, window.innerWidth - 300); // Leave at least 300px for main content
+      if (newWidth >= 250 && newWidth <= maxWidth) {
+        setRightPanelWidth(newWidth);
+      }
+    };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    isDragging.current = true;
+    const handleMouseUp = () => {
+      setIsResizing(false);
+    };
+
     document.addEventListener("mousemove", handleMouseMove);
     document.addEventListener("mouseup", handleMouseUp);
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
+
+    return () => {
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+      document.body.style.cursor = "default";
+      document.body.style.userSelect = "auto";
+    };
+  }, [isResizing]);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizing(true);
   };
 
   useEffect(() => {

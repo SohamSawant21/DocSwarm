@@ -16,23 +16,27 @@ export function useFileTree(
 
   // Auto-expand parents when selectedNodeId changes
   useEffect(() => {
-    if (selectedNodeId) {
-      const parts = selectedNodeId.split('/');
-      const newExpanded = new Set(expandedFolders);
-      let current = "";
-      let changed = false;
-      for (let i = 0; i < parts.length - 1; i++) {
-        current = current ? `${current}/${parts[i]}` : parts[i];
-        if (!newExpanded.has(current)) {
-          newExpanded.add(current);
-          changed = true;
+    if (!selectedNodeId) return;
+    const parts = selectedNodeId.split('/');
+    if (parts.length <= 1) return;
+
+    const timer = setTimeout(() => {
+      setExpandedFolders(prev => {
+        const next = new Set(prev);
+        let current = "";
+        let changed = false;
+        for (let i = 0; i < parts.length - 1; i++) {
+          current = current ? `${current}/${parts[i]}` : parts[i];
+          if (!next.has(current)) {
+            next.add(current);
+            changed = true;
+          }
         }
-      }
-      if (changed) {
-        setExpandedFolders(newExpanded);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+        return changed ? next : prev;
+      });
+    }, 0);
+
+    return () => clearTimeout(timer);
   }, [selectedNodeId]);
 
   const toggleFolder = useCallback((id: string) => {

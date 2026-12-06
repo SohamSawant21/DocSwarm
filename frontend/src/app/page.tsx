@@ -81,9 +81,9 @@ export default function Home() {
         setLoadingStep("");
         toast.error("No task ID returned");
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Error uploading file:", error);
-      toast.error(error.message || "Error uploading file. Make sure backend is running.");
+      toast.error(error instanceof Error ? error.message : "Error uploading file. Make sure backend is running.");
       setIsUploading(false);
       setLoadingStep("");
     }
@@ -128,9 +128,9 @@ export default function Home() {
         setLoadingStep("");
         toast.error("No task ID returned");
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Error importing from GitHub:", error);
-      toast.error(error.message || "Error importing from GitHub. Make sure backend is running.");
+      toast.error(error instanceof Error ? error.message : "Error importing from GitHub. Make sure backend is running.");
       setIsUploading(false);
       setLoadingStep("");
     }

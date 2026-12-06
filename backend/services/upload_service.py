@@ -67,6 +67,13 @@ async def process_upload_task(task_id: str, session_id: str, tmpdirname: str, ex
             return extract_and_analyze_zip(zip_path, extract_dir)
             
         G, files_data, all_chunks, repo_map, file_tree = await asyncio.to_thread(_run_extract)
+
+        # Delete the uploaded/downloaded archive immediately after extraction
+        if os.path.exists(zip_path):
+            try:
+                os.remove(zip_path)
+            except Exception:
+                pass
         
         sessions[session_id] = {
             "extract_dir": extract_dir,

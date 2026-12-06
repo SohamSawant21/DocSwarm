@@ -27,8 +27,10 @@ export interface FileData {
   label: string;
   imports: string[];
   icon?: string;
-  content: string;
+  content?: string;
   role?: string;
+  size?: number;
+  file_hash?: string | null;
   audit_flags?: AuditFlags;
 }
 
@@ -72,6 +74,7 @@ export interface NodeDetail extends FileData {
 
 export interface ChatRequest {
   message: string;
+  session_id: string;
   context?: Record<string, unknown>;
 }
 

@@ -18,7 +18,7 @@ export function MarkdownViewer({ content }: { content: string }) {
           pre: ({ node, ...props }) => (
             <pre className="bg-[#1e1e1e] text-[#d4d4d4] p-4 rounded-lg overflow-x-auto my-4 text-sm font-mono border border-outline-variant [&>code]:bg-transparent [&>code]:text-inherit [&>code]:p-0 [&>code]:rounded-none" {...props} />
           ),
-          code: ({ node, className, children, ...props }: any) => {
+          code: ({ className, children, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown }) => {
             return (
               <code className={`bg-surface-variant text-on-surface px-1.5 py-0.5 rounded text-sm font-mono ${className || ''}`.trim()} {...props}>
                 {children}

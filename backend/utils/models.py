@@ -28,6 +28,7 @@ class ChatRequest(BaseModel):
 
 class DocsRequest(BaseModel):
     session_id: str
+    force: bool = False
 
 class AuditFinding(BaseModel):
     issue_type: str

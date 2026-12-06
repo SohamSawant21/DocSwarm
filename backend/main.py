@@ -3,6 +3,7 @@ import os
 import shutil
 import asyncio
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
@@ -10,6 +11,16 @@ import uvicorn
 from utils.state import sessions, tasks, SESSION_TTL
 from services.ai_service import delete_session_chunks
 from api.routes import router
+
+load_dotenv()
+
+
+def _get_cors_origins() -> list[str]:
+    raw_origins = os.getenv("CORS_ORIGINS") or os.getenv("FRONTEND_URL")
+    if not raw_origins:
+        return ["http://localhost:3000", "http://127.0.0.1:3000"]
+    origins = [origin.strip().rstrip("/") for origin in raw_origins.split(",") if origin.strip()]
+    return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 def cleanup_session(session_id: str):
     if session_id in sessions:
@@ -27,6 +38,11 @@ def cleanup_session(session_id: str):
             delete_session_chunks(session_id)
         except Exception as e:
             print(f"Failed to delete chroma docs for {session_id}: {e}")
+
+    # Remove tasks associated with the evicted session to avoid stale task state
+    matching_tasks = [tid for tid, tdata in tasks.items() if tdata.get("session_id") == session_id]
+    for tid in matching_tasks:
+        tasks.pop(tid, None)
 
 async def session_cleanup_task():
     while True:
@@ -65,8 +81,8 @@ app = FastAPI(title="DocSwarm GraphOS API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origins=_get_cors_origins(),
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

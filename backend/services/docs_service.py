@@ -3,14 +3,14 @@ from typing import Dict, Any
 from utils.state import sessions
 from services.ai_service import call_gemini_async
 
-async def generate_project_docs(session_id: str) -> str:
+async def generate_project_docs(session_id: str, force: bool = False) -> str:
     if session_id not in sessions:
         raise ValueError("Session not found")
         
     session_data = sessions[session_id]
     
-    # Return cached docs if they exist
-    if "docs" in session_data and session_data["docs"]:
+    # Return cached docs if they exist unless forced regeneration is requested
+    if not force and "docs" in session_data and session_data["docs"]:
         return session_data["docs"]
         
     repo_map = session_data.get("repo_map", "")

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
@@ -18,6 +18,40 @@ export default function DocsPage() {
   const isGeneratingRef = useRef<boolean>(false);
   const initializedRef = useRef<boolean>(false);
 
+  const sessionId = graphData?.session_id;
+
+  const generateDocs = useCallback(async (force: boolean = false) => {
+    if (!sessionId) return;
+    if (isGeneratingRef.current) return;
+    
+    setIsGenerating(true);
+    isGeneratingRef.current = true;
+    setDocsContent(null);
+    try {
+      const response = await fetch(endpoints.generateDocs, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, force }),
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        toast.error(data.detail || "Failed to generate documentation");
+        return;
+      }
+      
+      setDocsContent(data.docs);
+      toast.success("Documentation generated successfully!");
+    } catch (err: unknown) {
+      toast.error("An error occurred while generating documentation.");
+      console.error(err);
+    } finally {
+      setIsGenerating(false);
+      isGeneratingRef.current = false;
+    }
+  }, [sessionId]);
+
   // Auto-fetch docs once on mount or when graphData is restored
   useEffect(() => {
     if (!graphData) {
@@ -33,47 +67,14 @@ export default function DocsPage() {
     } else {
       if (!initializedRef.current) {
         initializedRef.current = true;
-        generateDocs();
+        generateDocs(false);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphData, currentTaskId, isRestoring, restoreSession, router]);
+  }, [graphData, currentTaskId, isRestoring, restoreSession, router, generateDocs]);
 
   const handleReset = () => {
     reset();
     router.replace("/");
-  };
-
-  const generateDocs = async () => {
-    if (!graphData?.session_id) return;
-    if (isGeneratingRef.current) return;
-    
-    setIsGenerating(true);
-    isGeneratingRef.current = true;
-    setDocsContent(null);
-    try {
-      const response = await fetch(endpoints.generateDocs, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: graphData.session_id }),
-      });
-      
-      const data = await response.json();
-      
-      if (!response.ok) {
-        toast.error(data.detail || "Failed to generate documentation");
-        return;
-      }
-      
-      setDocsContent(data.docs);
-      toast.success("Documentation generated successfully!");
-    } catch (err: any) {
-      toast.error("An error occurred while generating documentation.");
-      console.error(err);
-    } finally {
-      setIsGenerating(false);
-      isGeneratingRef.current = false;
-    }
   };
 
   const handleDownload = () => {
@@ -132,7 +133,7 @@ export default function DocsPage() {
                     </button>
                   )}
                   <button
-                    onClick={generateDocs}
+                    onClick={() => generateDocs(true)}
                     disabled={isGenerating}
                     className={`bg-primary text-on-primary px-6 py-2.5 rounded-md font-ui-label text-ui-label transition-all duration-200 flex items-center gap-2 shadow-sm
                       ${isGenerating ? 'opacity-70 cursor-not-allowed' : 'hover:scale-[1.02] active:scale-[0.98] hover:bg-on-primary-fixed-variant'}`}
@@ -149,7 +150,7 @@ export default function DocsPage() {
                 {!docsContent && !isGenerating && (
                   <div className="h-full flex flex-col items-center justify-center text-on-surface-variant opacity-70">
                     <span className="material-symbols-outlined text-[4rem] mb-4">description</span>
-                    <p>Click "Generate Docs" to create documentation for your repository.</p>
+                    <p>Click &quot;Generate Docs&quot; to create documentation for your repository.</p>
                   </div>
                 )}
                 

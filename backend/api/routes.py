@@ -72,16 +72,23 @@ async def upload_repo(background_tasks: BackgroundTasks, file: UploadFile = File
     if file.content_type not in ["application/zip", "application/x-zip-compressed"]:
         raise HTTPException(status_code=400, detail="Invalid file type. Only .zip files are allowed.")
         
-    file_size = file.size
-    
-    if file_size > MAX_FILE_SIZE:
+    if file.size is not None and file.size > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="Payload Too Large. Maximum file size is 50MB.")
     
+    tmpdirname = None
     try:
         tmpdirname = tempfile.mkdtemp()
         zip_path = os.path.join(tmpdirname, "repo.zip")
+        total_written = 0
         with open(zip_path, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > MAX_FILE_SIZE:
+                    raise HTTPException(status_code=413, detail="Payload Too Large. Maximum file size is 50MB.")
+                f.write(chunk)
         
         extract_dir = os.path.abspath(os.path.join(tmpdirname, "extracted"))
         os.makedirs(extract_dir, exist_ok=True)
@@ -106,7 +113,13 @@ async def upload_repo(background_tasks: BackgroundTasks, file: UploadFile = File
             "session_id": session_id
         }
         
+    except HTTPException:
+        if tmpdirname and os.path.exists(tmpdirname):
+            shutil.rmtree(tmpdirname, ignore_errors=True)
+        raise
     except Exception as e:
+        if tmpdirname and os.path.exists(tmpdirname):
+            shutil.rmtree(tmpdirname, ignore_errors=True)
         print(f"Upload Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to initiate upload processing: {str(e)}")
 
@@ -114,7 +127,10 @@ async def upload_repo(background_tasks: BackgroundTasks, file: UploadFile = File
 async def get_task_status(task_id: str):
     if task_id not in tasks:
         raise HTTPException(status_code=404, detail="Task not found")
-    return tasks[task_id]
+    task = tasks[task_id]
+    if task.get("status") == "completed" and task.get("session_id") not in sessions:
+        raise HTTPException(status_code=404, detail="Session expired")
+    return task
 
 @router.get("/api/file/{session_id}")
 async def get_file_content(session_id: str, filepath: str):
@@ -255,12 +271,32 @@ async def chat_with_repo(request: ChatRequest):
         context_str += f"{repo_context['repo_map']}\n\n"
 
     if use_rag:
-        if not relevant_chunks:
+        extract_dir_abs = os.path.abspath(extract_dir) if extract_dir else ""
+        populated_snippets = []
+        if extract_dir_abs and os.path.isdir(extract_dir_abs):
+            for chunk in relevant_chunks:
+                try:
+                    target_path = os.path.abspath(os.path.join(extract_dir_abs, chunk.file_path))
+                    if os.path.commonpath([extract_dir_abs, target_path]) != extract_dir_abs:
+                        continue
+                    if not os.path.isfile(target_path):
+                        continue
+                    with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                        lines = f.read().splitlines()
+                    start_idx = max(0, chunk.start_line - 1)
+                    end_idx = max(start_idx, chunk.end_line)
+                    chunk.content = "\n".join(lines[start_idx:end_idx])
+                    if chunk.content:
+                        populated_snippets.append(chunk)
+                except Exception:
+                    continue
+
+        if not populated_snippets:
             context_str += "### CODE SNIPPETS\nNo direct matches found, but here is a list of available files:\n"
             context_str += "\n".join(list(repo_context["files"].keys())[:20]) + "\n\n"
         else:
             context_str += "### CODE SNIPPETS\nHere are the relevant snippets from the repository.\n\n"
-            for chunk in relevant_chunks:
+            for chunk in populated_snippets:
                 context_str += f"--- FILE: {chunk.file_path} (Lines {chunk.start_line}-{chunk.end_line}) ---\n{chunk.content}\n\n"
 
     if is_architectural:
@@ -326,7 +362,7 @@ async def generate_docs(request: DocsRequest):
     sessions[request.session_id]["last_accessed"] = time.time()
     
     try:
-        docs = await generate_project_docs(request.session_id)
+        docs = await generate_project_docs(request.session_id, force=request.force)
         return {"docs": docs}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
