@@ -19,3 +19,7 @@ httpx==0.28.1
 python-dotenv==1.2.2
 chromadb==0.4.24
 tenacity==9.1.4
+sqlalchemy==2.1.10
+pyjwt==2.15.1
+pwdlib[argon2]==0.4.2
+email-validator==2.4.0

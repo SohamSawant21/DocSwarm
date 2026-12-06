@@ -10,7 +10,9 @@ import uvicorn
 
 from utils.state import sessions, tasks, SESSION_TTL
 from services.ai_service import delete_session_chunks
+from db.database import init_db
 from api.routes import router
+from api.auth_routes import auth_router
 
 load_dotenv()
 
@@ -66,6 +68,7 @@ async def session_cleanup_task():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_db()
     task = asyncio.create_task(session_cleanup_task())
     yield
     task.cancel()
@@ -87,6 +90,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(router)
 
 if __name__ == "__main__":

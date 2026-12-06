@@ -1,2 +1,7 @@
 venv
 .env
+docswarm.db
+docswarm.db-journal
+docswarm.db-wal
+docswarm.db-shm
+storage/
