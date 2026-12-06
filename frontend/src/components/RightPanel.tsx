@@ -1,9 +1,11 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import toast from "react-hot-toast";
 import { MarkdownViewer } from "@/components/MarkdownViewer";
-import { endpoints } from "@/lib/api";
-import type { FileData } from "@/types";
+import { apiFetch, endpoints } from "@/lib/api";
+import { useAuthStore } from "@/store/useAuthStore";
+import type { ChatMessageItem, FileData } from "@/types";
 
 type Message = {
   id: string;
@@ -11,20 +13,23 @@ type Message = {
   text: string;
 };
 
-export function RightPanel({ 
+export function RightPanel({
   sessionId,
-  selectedNodeId, 
+  selectedNodeId,
   selectedNodeData,
-  activeFileContent
-}: { 
+  activeFileContent,
+}: {
   sessionId?: string;
   selectedNodeId?: string | null;
   selectedNodeData?: FileData | null;
   activeFileContent?: string | null;
 }) {
+  const user = useAuthStore((s) => s.user);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
@@ -35,9 +40,68 @@ export function RightPanel({
     scrollToBottom();
   }, [messages, isLoading]);
 
+  useEffect(() => {
+    if (!sessionId || !user) {
+      return;
+    }
+
+    let cancelled = false;
+    const loadHistory = async () => {
+      setIsHistoryLoading(true);
+      try {
+        const res = await apiFetch(endpoints.projectMessages(sessionId));
+        const items: ChatMessageItem[] = res.ok ? await res.json() : [];
+        if (cancelled) return;
+        setMessages(
+          items.map((item) => ({
+            id: item.id,
+            sender: item.role === "assistant" ? "ai" : "user",
+            text: item.content,
+          }))
+        );
+      } catch {
+        if (!cancelled) {
+          setMessages([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsHistoryLoading(false);
+        }
+      }
+    };
+
+    void loadHistory();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, user]);
+
+  const visibleMessages = sessionId && user ? messages : [];
+
+  const handleClearChat = async () => {
+    if (!sessionId || isClearing || isLoading) return;
+    setIsClearing(true);
+    try {
+      const res = await apiFetch(endpoints.projectMessages(sessionId), {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        toast.error("Failed to clear chat history.");
+        return;
+      }
+      setMessages([]);
+      toast.success("Chat history cleared.");
+    } catch {
+      toast.error("Could not clear chat history.");
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if (!input.trim() || isLoading || !sessionId) return;
 
     const userMsg: Message = { id: Date.now().toString(), sender: "user", text: input.trim() };
     setMessages((prev) => [...prev, userMsg]);
@@ -59,32 +123,40 @@ export function RightPanel({
         path: selectedNodeId,
         imports: selectedNodeData.imports,
         content: activeFileContent || selectedNodeData.content || "",
-        role: selectedNodeData.role || "File" // Provided by backend parse analysis
+        role: selectedNodeData.role || "File",
       };
     }
 
     try {
-      const response = await fetch(endpoints.chat, {
+      const response = await apiFetch(endpoints.chat, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ message: userMsg.text, session_id: sessionId, context: contextPayload }),
+        body: JSON.stringify({
+          message: userMsg.text,
+          session_id: sessionId,
+          context: contextPayload,
+        }),
       });
-      const data = await response.json();
-      
+      const data = await response.json().catch(() => ({}));
+
       let replyText = data.reply;
       if (!response.ok) {
         replyText = `Error: ${data.detail || "Server error"}`;
       } else if (!replyText) {
         replyText = "Error: No response from AI.";
       }
-      
+
       const aiMsg: Message = { id: (Date.now() + 1).toString(), sender: "ai", text: replyText };
       setMessages((prev) => [...prev, aiMsg]);
     } catch (error) {
       console.error("Chat error:", error);
-      const errorMsg: Message = { id: (Date.now() + 1).toString(), sender: "ai", text: "Error: Could not connect to chat server." };
+      const errorMsg: Message = {
+        id: (Date.now() + 1).toString(),
+        sender: "ai",
+        text: "Error: Could not connect to chat server.",
+      };
       setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsLoading(false);
@@ -93,8 +165,34 @@ export function RightPanel({
 
   return (
     <div className="w-full h-full bg-surface-bright flex flex-col overflow-hidden">
+      <div className="px-4 py-2.5 border-b border-surface-variant flex items-center justify-between shrink-0 bg-surface">
+        <div className="flex items-center gap-2">
+          <span className="material-symbols-outlined text-[1rem] text-primary">smart_toy</span>
+          <span className="font-ui-label text-xs text-on-surface">DocSwarm AI</span>
+        </div>
+        {sessionId && visibleMessages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void handleClearChat()}
+            disabled={isClearing || isLoading}
+            className="text-xs font-ui-label text-on-surface-variant hover:text-error transition-colors flex items-center gap-1 disabled:opacity-50"
+            title="Clear chat history"
+          >
+            <span className="material-symbols-outlined text-[0.95rem]">delete_sweep</span>
+            Clear Chat
+          </button>
+        )}
+      </div>
+
       <div className="flex-1 overflow-y-auto p-6 flex flex-col">
-        {messages.length === 0 ? (
+        {isHistoryLoading ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-on-surface-variant">
+            <span className="material-symbols-outlined animate-spin text-[2rem] text-primary mb-2">
+              progress_activity
+            </span>
+            <p className="text-xs">Loading conversation...</p>
+          </div>
+        ) : visibleMessages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center text-on-surface-variant p-8">
             <span className="material-symbols-outlined text-[3rem] text-outline mb-4">forum</span>
             <h3 className="font-h2 text-h2 text-on-surface mb-2">DocSwarm AI</h3>
@@ -104,11 +202,12 @@ export function RightPanel({
           </div>
         ) : (
           <div className="space-y-6 pt-4 pb-4">
-            {messages.map((msg, index) => (
-              <div 
-                key={msg.id} 
-                className={`flex gap-3 animate-slide-up-fade ${msg.sender === 'user' ? 'flex-row-reverse' : ''}`}
-                style={{ animationDelay: `${index > 0 && index === messages.length - 1 ? 0 : 0}ms` }}
+            {visibleMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex gap-3 animate-slide-up-fade ${
+                  msg.sender === "user" ? "flex-row-reverse" : ""
+                }`}
               >
                 {msg.sender === "ai" ? (
                   <div className="w-8 h-8 rounded-full bg-primary-container overflow-hidden flex-shrink-0 flex items-center justify-center text-primary border border-primary-fixed-dim">
@@ -119,18 +218,24 @@ export function RightPanel({
                     <span className="material-symbols-outlined text-[1rem]">person</span>
                   </div>
                 )}
-                
-                <div className={`max-w-[85%] ${msg.sender === 'user' ? 'text-right' : ''}`}>
-                  <div className={`flex items-baseline gap-2 mb-1 ${msg.sender === 'user' ? 'justify-end' : ''}`}>
+
+                <div className={`max-w-[85%] ${msg.sender === "user" ? "text-right" : ""}`}>
+                  <div
+                    className={`flex items-baseline gap-2 mb-1 ${
+                      msg.sender === "user" ? "justify-end" : ""
+                    }`}
+                  >
                     <span className="font-ui-label text-[0.8125rem] text-on-surface">
                       {msg.sender === "ai" ? "DocSwarm AI" : "You"}
                     </span>
                   </div>
-                  <div className={`font-body-md p-3 rounded-lg border inline-block text-left ${
-                    msg.sender === 'user' 
-                      ? 'bg-[#F1F1EF] border-transparent text-slate-800 rounded-tr-none' 
-                      : 'bg-surface-container-low border-surface-variant text-on-surface-variant rounded-tl-none'
-                  }`}>
+                  <div
+                    className={`font-body-md p-3 rounded-lg border inline-block text-left ${
+                      msg.sender === "user"
+                        ? "bg-[#F1F1EF] border-transparent text-slate-800 rounded-tr-none"
+                        : "bg-surface-container-low border-surface-variant text-on-surface-variant rounded-tl-none"
+                    }`}
+                  >
                     {msg.sender === "ai" ? (
                       <div className="prose-chat">
                         <MarkdownViewer content={msg.text} />
@@ -162,11 +267,11 @@ export function RightPanel({
         )}
       </div>
 
-      {/* Persistent Chat Bar at bottom of right column */}
       <div className="p-4 border-t border-surface-variant bg-surface-bright shrink-0">
         <div className="max-w-3xl mx-auto w-full mb-2">
           <span className="text-[0.6875rem] font-ui-label text-on-surface-variant uppercase tracking-wider">
-            Current Context: <strong className="text-primary truncate">{selectedNodeId || "Repository Overview"}</strong>
+            Current Context:{" "}
+            <strong className="text-primary truncate">{selectedNodeId || "Repository Overview"}</strong>
           </span>
         </div>
         <form className="max-w-3xl mx-auto w-full" onSubmit={handleSubmit}>
@@ -177,16 +282,14 @@ export function RightPanel({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              disabled={isLoading}
+              disabled={isLoading || isHistoryLoading}
             />
-            <button 
+            <button
               type="submit"
-              disabled={isLoading || !input.trim()}
+              disabled={isLoading || isHistoryLoading || !input.trim()}
               className="flex-shrink-0 w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center hover:bg-on-primary-fixed-variant hover:scale-105 active:scale-95 transition-all shadow-md ml-3 disabled:opacity-50 disabled:hover:bg-primary disabled:hover:scale-100 disabled:active:scale-100"
             >
-              <span className="material-symbols-outlined text-[1.1250rem]">
-                arrow_upward
-              </span>
+              <span className="material-symbols-outlined text-[1.1250rem]">arrow_upward</span>
             </button>
           </div>
         </form>

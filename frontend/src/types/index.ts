@@ -86,3 +86,59 @@ export interface ChatResponse {
 export interface FileContentResponse {
   content: string;
 }
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthResponse {
+  user: User;
+  access_token: string;
+  token_type: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  task_id: string;
+  name: string;
+  source_type: 'zip' | 'github' | string;
+  source_url: string | null;
+  status: 'processing' | 'completed' | 'failed' | string;
+  message: string | null;
+  error: string | null;
+  file_count: number;
+  created_at: string;
+  last_accessed: string;
+}
+
+export interface HydratedProjectResponse {
+  id: string;
+  session_id: string;
+  task_id: string;
+  name: string;
+  source_type: string;
+  source_url: string | null;
+  status: string;
+  message: string | null;
+  error: string | null;
+  graph: GraphDataPayload | null;
+  files: FileMap | null;
+  file_tree: FileTreeNode[] | null;
+  audit_results: Record<string, FileAuditResult> | FileAuditResult[] | null;
+  docs_markdown: string | null;
+  created_at: string;
+  last_accessed: string;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  project_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  selected_file: string | null;
+  created_at: string;
+}

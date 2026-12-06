@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 import re
 
 class GithubImportRequest(BaseModel):
@@ -81,3 +81,28 @@ class AuthResponse(BaseModel):
     user: UserResponse
     access_token: str
     token_type: str = "bearer"
+
+
+class ProjectSummary(BaseModel):
+    id: str
+    task_id: str
+    name: str
+    source_type: str
+    source_url: Optional[str] = None
+    status: str
+    message: Optional[str] = None
+    error: Optional[str] = None
+    file_count: int = 0
+    created_at: datetime
+    last_accessed: datetime
+
+
+class ChatMessageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    role: str
+    content: str
+    selected_file: Optional[str] = None
+    created_at: datetime

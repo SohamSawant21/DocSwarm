@@ -67,21 +67,40 @@ async def download_github_repo(owner: str, repo: str, dest_path: str) -> None:
             os.remove(dest_path)
         raise e
 
-async def process_github_task(task_id: str, session_id: str, tmpdirname: str, extract_dir: str, zip_path: str, owner: str, repo: str):
-    from utils.state import tasks, sessions
-    from services.upload_service import process_upload_task
-    import shutil
+async def process_github_task(
+    task_id: str,
+    project_id: str,
+    user_id: str,
+    workspace_dir: str,
+    extract_dir: str,
+    zip_path: str,
+    owner: str,
+    repo: str,
+    session_factory,
+):
+    from services.upload_service import _update_project, process_upload_task
+    from utils.storage import delete_project_workspace
+
     try:
-        tasks[task_id]["message"] = "Downloading repository from GitHub..."
+        _update_project(session_factory, project_id, message="Downloading repository from GitHub...")
         await download_github_repo(owner, repo, zip_path)
-        
-        # Once downloaded, hand over to the existing process_upload_task
-        await process_upload_task(task_id, session_id, tmpdirname, extract_dir, zip_path)
+
+        # Once downloaded, hand over to process_upload_task
+        await process_upload_task(
+            task_id,
+            project_id,
+            user_id,
+            workspace_dir,
+            extract_dir,
+            zip_path,
+            session_factory,
+        )
     except Exception as e:
-        tasks[task_id]["status"] = "failed"
-        tasks[task_id]["error"] = str(e)
-        if os.path.exists(tmpdirname):
-            try:
-                shutil.rmtree(tmpdirname)
-            except Exception:
-                pass
+        _update_project(
+            session_factory,
+            project_id,
+            status="failed",
+            message="Processing failed",
+            error=str(e),
+        )
+        delete_project_workspace(workspace_dir)

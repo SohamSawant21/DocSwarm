@@ -2,17 +2,21 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import toast from "react-hot-toast";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
 import { FileTree } from "@/components/FileTree";
 import { GraphCanvas } from "@/components/GraphCanvas";
 import { RightPanel } from "@/components/RightPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { RequireAuth } from "@/components/RequireAuth";
+import { useAuthStore } from "@/store/useAuthStore";
 import { useStore } from "@/store/useStore";
-import toast from "react-hot-toast";
 
-export default function Dashboard() {
+function DashboardContent() {
   const router = useRouter();
+  const user = useAuthStore((s) => s.user);
+  const isHydrated = useAuthStore((s) => s.isHydrated);
   const {
     graphData,
     selectedNodeId,
@@ -21,12 +25,11 @@ export default function Dashboard() {
     isFileLoading,
     reset,
     uploadId,
-    currentTaskId,
     isRestoring,
-    restoreSession
+    restoreSession,
   } = useStore();
 
-  const [rightPanelWidth, setRightPanelWidth] = useState(400); // Default width
+  const [rightPanelWidth, setRightPanelWidth] = useState(400);
   const [isResizing, setIsResizing] = useState(false);
 
   useEffect(() => {
@@ -34,7 +37,7 @@ export default function Dashboard() {
 
     const handleMouseMove = (e: MouseEvent) => {
       const newWidth = window.innerWidth - e.clientX;
-      const maxWidth = Math.min(800, window.innerWidth - 300); // Leave at least 300px for main content
+      const maxWidth = Math.min(800, window.innerWidth - 300);
       if (newWidth >= 250 && newWidth <= maxWidth) {
         setRightPanelWidth(newWidth);
       }
@@ -63,18 +66,16 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
-    if (!graphData) {
-      if (currentTaskId && !isRestoring) {
-        restoreSession(currentTaskId).catch(() => {
-          toast.error("Session expired or missing. Please upload a repository.");
-          router.replace("/");
-        });
-      } else if (!currentTaskId && !isRestoring) {
-        toast.error("Session expired or missing. Please upload a repository.");
-        router.replace("/");
-      }
+    if (!isHydrated || !user) return;
+    if (!graphData && !isRestoring) {
+      void restoreSession().then((ok) => {
+        if (!ok) {
+          toast.error("No active project found. Please open or upload a repository.");
+          router.replace("/projects");
+        }
+      });
     }
-  }, [graphData, currentTaskId, isRestoring, restoreSession, router]);
+  }, [isHydrated, user, graphData, isRestoring, restoreSession, router]);
 
   const handleReset = () => {
     reset();
@@ -84,8 +85,10 @@ export default function Dashboard() {
   if (isRestoring || !graphData) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-surface h-screen">
-        <span className="material-symbols-outlined animate-spin text-[3rem] text-primary mb-4">progress_activity</span>
-        <h2 className="font-h2 text-h2 text-on-surface">Restoring Session...</h2>
+        <span className="material-symbols-outlined animate-spin text-[3rem] text-primary mb-4">
+          progress_activity
+        </span>
+        <h2 className="font-h2 text-h2 text-on-surface">Restoring Project...</h2>
       </div>
     );
   }
@@ -97,38 +100,37 @@ export default function Dashboard() {
         <SideNav />
         <main className="flex-1 ml-16 flex flex-col md:flex-row h-full overflow-hidden">
           <ErrorBoundary sectionName="Application Engine" onReset={handleReset}>
-            {/* Left-Central Area with File Tree and DocGraph */}
             <div className="flex-1 flex overflow-hidden animate-fade-in">
               <ErrorBoundary sectionName="File Explorer">
-                <FileTree 
-                  data={graphData} 
-                  selectedNodeId={selectedNodeId} 
-                  onSelectNode={setSelectedNodeId} 
+                <FileTree
+                  data={graphData}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={setSelectedNodeId}
                 />
               </ErrorBoundary>
               <ErrorBoundary sectionName="Graph Canvas">
-                <GraphCanvas 
-                  data={graphData} 
-                  selectedNodeId={selectedNodeId} 
-                  onSelectNode={setSelectedNodeId} 
+                <GraphCanvas
+                  data={graphData}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={setSelectedNodeId}
                   activeFileContent={activeFileContent}
                   isFileLoading={isFileLoading}
                 />
               </ErrorBoundary>
             </div>
-            {/* Draggable Divider (Hidden on mobile) */}
-            <div 
+
+            <div
               onMouseDown={handleMouseDown}
               className="hidden md:block w-1 cursor-col-resize bg-surface-variant hover:bg-primary transition-colors flex-shrink-0 z-20"
               title="Drag to resize AI Chat panel"
             />
-            <div 
-              style={{ '--panel-width': `${rightPanelWidth}px` } as React.CSSProperties} 
+            <div
+              style={{ "--panel-width": `${rightPanelWidth}px` } as React.CSSProperties}
               className="flex-shrink-0 h-full overflow-hidden flex flex-col border-l border-surface-variant bg-surface-bright w-full md:w-[var(--panel-width)]"
             >
               <ErrorBoundary sectionName="Intelligence Panel">
-                <RightPanel 
-                  key={uploadId} 
+                <RightPanel
+                  key={`${graphData.session_id}-${uploadId}`}
                   sessionId={graphData.session_id}
                   selectedNodeId={selectedNodeId}
                   selectedNodeData={selectedNodeId && graphData ? graphData.files[selectedNodeId] : null}
@@ -140,5 +142,13 @@ export default function Dashboard() {
         </main>
       </div>
     </>
+  );
+}
+
+export default function Dashboard() {
+  return (
+    <RequireAuth>
+      <DashboardContent />
+    </RequireAuth>
   );
 }

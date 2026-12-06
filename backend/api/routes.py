@@ -1,84 +1,162 @@
+import json
 import os
+import re
 import uuid
-import shutil
-import tempfile
-import zipfile
-import asyncio
-import time
-from fastapi import APIRouter, UploadFile, File, HTTPException, BackgroundTasks
-from typing import Dict, Any
+from datetime import datetime, timezone
+from typing import Any, Dict
 
-from utils.state import sessions, tasks
-from utils.models import ChatRequest, DocsRequest, GithubImportRequest
-from services.ai_service import call_gemini_async, detect_architectural_intent, client
+import networkx as nx
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from sqlalchemy.orm import Session, sessionmaker
+
+from api.deps import get_current_user
+from db.database import get_db
+from db.models import ChatMessage, Project, User
+from services.ai_service import (
+    VectorSearchIndex,
+    call_gemini_async,
+    client,
+    delete_session_chunks,
+    detect_architectural_intent,
+)
 from services.docs_service import generate_project_docs
+from services.github_service import process_github_task
+from services.upload_service import process_upload_task
+from utils.models import (
+    ChatMessageResponse,
+    ChatRequest,
+    DocsRequest,
+    GithubImportRequest,
+    ProjectSummary,
+)
+from utils.storage import delete_project_workspace, get_project_workspace_dir
 
 router = APIRouter()
-MAX_FILE_SIZE = 50 * 1024 * 1024 # 50 MB
+MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
-from services.upload_service import process_upload_task
-from services.github_service import process_github_task
+
+def _get_session_factory(db: Session):
+    return sessionmaker(autocommit=False, autoflush=False, bind=db.get_bind())
+
+
+def _get_owned_project(db: Session, project_id: str, user_id: str) -> Project:
+    project = (
+        db.query(Project)
+        .filter(Project.id == project_id, Project.user_id == user_id)
+        .first()
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+def _resolve_workspace_dir(project: Project, user_id: str) -> str:
+    if project.extract_path:
+        abs_extract = os.path.abspath(project.extract_path)
+        if os.path.basename(abs_extract) == "extracted":
+            return os.path.dirname(abs_extract)
+        return abs_extract
+    return get_project_workspace_dir(user_id, project.id)
+
 
 @router.post("/api/import-github")
-async def import_github_repo(request: GithubImportRequest, background_tasks: BackgroundTasks):
-    import re
+async def import_github_repo(
+    request: GithubImportRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     url = request.url
-    
-    # Extract owner and repo
-    # Validation already happened in Pydantic, so we know it matches the regex
+
     pattern = r"^https://github\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+)/?$"
     match = re.match(pattern, url)
     if not match:
         raise HTTPException(status_code=400, detail="Invalid GitHub repository URL")
-    
+
     owner, repo = match.groups()
-    
+    workspace_dir = None
+
     try:
-        tmpdirname = tempfile.mkdtemp()
-        zip_path = os.path.join(tmpdirname, "repo.zip")
-        
-        extract_dir = os.path.abspath(os.path.join(tmpdirname, "extracted"))
-        os.makedirs(extract_dir, exist_ok=True)
-        
-        session_id = str(uuid.uuid4())
+        project_id = str(uuid.uuid4())
         task_id = str(uuid.uuid4())
-        
-        tasks[task_id] = {
-            "status": "processing",
-            "message": "Initializing GitHub import...",
-            "session_id": session_id,
-            "result": None,
-            "error": None,
-            "created_at": time.time()
-        }
-        
-        background_tasks.add_task(process_github_task, task_id, session_id, tmpdirname, extract_dir, zip_path, owner, repo)
-        
+        workspace_dir = get_project_workspace_dir(current_user.id, project_id)
+        zip_path = os.path.join(workspace_dir, "repo.zip")
+        extract_dir = os.path.abspath(os.path.join(workspace_dir, "extracted"))
+        os.makedirs(extract_dir, exist_ok=True)
+
+        now = datetime.now(timezone.utc)
+        project = Project(
+            id=project_id,
+            task_id=task_id,
+            user_id=current_user.id,
+            name=f"{owner}/{repo}",
+            source_type="github",
+            source_url=url,
+            status="processing",
+            message="Initializing GitHub import...",
+            extract_path=extract_dir,
+            created_at=now,
+            last_accessed=now,
+        )
+        db.add(project)
+        db.commit()
+
+        session_factory = _get_session_factory(db)
+        background_tasks.add_task(
+            process_github_task,
+            task_id,
+            project_id,
+            current_user.id,
+            workspace_dir,
+            extract_dir,
+            zip_path,
+            owner,
+            repo,
+            session_factory,
+        )
+
         return {
-            "message": "GitHub import successful, processing started",
+            "message": "GitHub import accepted and processing started",
             "task_id": task_id,
-            "session_id": session_id
+            "session_id": project_id,
         }
-        
+
+    except HTTPException:
+        if workspace_dir:
+            delete_project_workspace(workspace_dir)
+        raise
     except Exception as e:
+        db.rollback()
+        if workspace_dir:
+            delete_project_workspace(workspace_dir)
         print(f"GitHub Import Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to initiate GitHub import processing: {str(e)}")
 
+
 @router.post("/api/upload")
-async def upload_repo(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    if not file.filename.lower().endswith('.zip'):
+async def upload_repo(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Invalid file type. Only .zip files are allowed.")
-        
+
     if file.content_type not in ["application/zip", "application/x-zip-compressed"]:
         raise HTTPException(status_code=400, detail="Invalid file type. Only .zip files are allowed.")
-        
+
     if file.size is not None and file.size > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="Payload Too Large. Maximum file size is 50MB.")
-    
-    tmpdirname = None
+
+    workspace_dir = None
     try:
-        tmpdirname = tempfile.mkdtemp()
-        zip_path = os.path.join(tmpdirname, "repo.zip")
+        project_id = str(uuid.uuid4())
+        task_id = str(uuid.uuid4())
+        workspace_dir = get_project_workspace_dir(current_user.id, project_id)
+        zip_path = os.path.join(workspace_dir, "repo.zip")
+
         total_written = 0
         with open(zip_path, "wb") as f:
             while True:
@@ -89,161 +167,247 @@ async def upload_repo(background_tasks: BackgroundTasks, file: UploadFile = File
                 if total_written > MAX_FILE_SIZE:
                     raise HTTPException(status_code=413, detail="Payload Too Large. Maximum file size is 50MB.")
                 f.write(chunk)
-        
-        extract_dir = os.path.abspath(os.path.join(tmpdirname, "extracted"))
+
+        extract_dir = os.path.abspath(os.path.join(workspace_dir, "extracted"))
         os.makedirs(extract_dir, exist_ok=True)
-        
-        session_id = str(uuid.uuid4())
-        task_id = str(uuid.uuid4())
-        
-        tasks[task_id] = {
-            "status": "processing",
-            "message": "Upload saved, starting analysis...",
-            "session_id": session_id,
-            "result": None,
-            "error": None,
-            "created_at": time.time()
-        }
-        
-        background_tasks.add_task(process_upload_task, task_id, session_id, tmpdirname, extract_dir, zip_path)
-        
+
+        stripped_name = re.sub(r"\.zip$", "", os.path.basename(filename), flags=re.IGNORECASE).strip()
+        project_name = stripped_name or "Uploaded Repository"
+
+        now = datetime.now(timezone.utc)
+        project = Project(
+            id=project_id,
+            task_id=task_id,
+            user_id=current_user.id,
+            name=project_name,
+            source_type="zip",
+            status="processing",
+            message="Upload saved, starting analysis...",
+            extract_path=extract_dir,
+            created_at=now,
+            last_accessed=now,
+        )
+        db.add(project)
+        db.commit()
+
+        session_factory = _get_session_factory(db)
+        background_tasks.add_task(
+            process_upload_task,
+            task_id,
+            project_id,
+            current_user.id,
+            workspace_dir,
+            extract_dir,
+            zip_path,
+            session_factory,
+        )
+
         return {
-            "message": "Upload successful, processing started",
+            "message": "Upload accepted and processing started",
             "task_id": task_id,
-            "session_id": session_id
+            "session_id": project_id,
         }
-        
+
     except HTTPException:
-        if tmpdirname and os.path.exists(tmpdirname):
-            shutil.rmtree(tmpdirname, ignore_errors=True)
+        db.rollback()
+        if workspace_dir:
+            delete_project_workspace(workspace_dir)
         raise
     except Exception as e:
-        if tmpdirname and os.path.exists(tmpdirname):
-            shutil.rmtree(tmpdirname, ignore_errors=True)
+        db.rollback()
+        if workspace_dir:
+            delete_project_workspace(workspace_dir)
         print(f"Upload Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to initiate upload processing: {str(e)}")
 
+
 @router.get("/api/status/{task_id}")
-async def get_task_status(task_id: str):
-    if task_id not in tasks:
+async def get_task_status(
+    task_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = (
+        db.query(Project)
+        .filter(Project.task_id == task_id, Project.user_id == current_user.id)
+        .first()
+    )
+    if project is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    task = tasks[task_id]
-    if task.get("status") == "completed" and task.get("session_id") not in sessions:
-        raise HTTPException(status_code=404, detail="Session expired")
-    return task
+
+    created_at_ts = project.created_at.timestamp() if project.created_at else 0.0
+
+    if project.status == "completed":
+        if not project.extract_path or not os.path.isdir(project.extract_path):
+            raise HTTPException(status_code=404, detail="Project workspace not found")
+
+        graph = json.loads(project.graph_json or '{"nodes": [], "edges": []}')
+        files = json.loads(project.files_json or "{}")
+        file_tree = json.loads(project.file_tree_json or "[]")
+        audit_results = json.loads(project.audit_results_json or "{}")
+
+        return {
+            "status": project.status,
+            "message": project.message,
+            "session_id": project.id,
+            "result": {
+                "message": "Upload successful",
+                "session_id": project.id,
+                "graph": graph,
+                "files": files,
+                "file_tree": file_tree,
+                "audit_results": audit_results,
+            },
+            "error": project.error,
+            "created_at": created_at_ts,
+        }
+
+    return {
+        "status": project.status,
+        "message": project.message,
+        "session_id": project.id,
+        "result": None,
+        "error": project.error,
+        "created_at": created_at_ts,
+    }
+
 
 @router.get("/api/file/{session_id}")
-async def get_file_content(session_id: str, filepath: str):
-    if session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-        
-    sessions[session_id]["last_accessed"] = time.time()
-    session_data = sessions[session_id]
-    extract_dir = session_data.get("extract_dir")
-    
+async def get_file_content(
+    session_id: str,
+    filepath: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, session_id, current_user.id)
+    project.last_accessed = datetime.now(timezone.utc)
+    db.commit()
+
+    extract_dir = os.path.abspath(project.extract_path) if project.extract_path else ""
     if not extract_dir or not os.path.isdir(extract_dir):
         raise HTTPException(status_code=500, detail="Repository not found or extracted")
-        
+
     if not filepath:
         raise HTTPException(status_code=400, detail="Filepath query parameter is required")
-        
+
     try:
         requested_path = os.path.abspath(os.path.join(extract_dir, filepath))
-        
+
         if os.path.commonpath([extract_dir, requested_path]) != extract_dir:
             raise HTTPException(status_code=403, detail="Access denied: Invalid file path")
-            
+
         if not os.path.exists(requested_path):
             raise HTTPException(status_code=404, detail="File not found")
-            
+
         if not os.path.isfile(requested_path):
             raise HTTPException(status_code=400, detail="Requested path is not a file")
-            
+
         MAX_READ_SIZE = 10 * 1024 * 1024
         file_size = os.path.getsize(requested_path)
         if file_size > MAX_READ_SIZE:
             raise HTTPException(status_code=400, detail="File is too large to display")
-            
+
         with open(requested_path, "r", encoding="utf-8") as f:
             content = f.read()
-            
+
         return {"content": content}
-        
+
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="Cannot read binary or unsupported file format")
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=500, detail="An error occurred while reading the file")
 
+
 @router.post("/api/chat")
-async def chat_with_repo(request: ChatRequest):
+async def chat_with_repo(
+    request: ChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, request.session_id, current_user.id)
+
     if not client:
         raise HTTPException(status_code=500, detail="Gemini API key is missing. Please check your .env file.")
-    
-    session_id = request.session_id
-    if session_id not in sessions:
-        raise HTTPException(status_code=400, detail="Session not found. Please upload a repository first.")
-        
-    sessions[session_id]["last_accessed"] = time.time()
-    repo_context = sessions[session_id]
 
-    if not repo_context["files"]:
+    files_data: Dict[str, Any] = json.loads(project.files_json or "{}")
+    if not files_data:
         raise HTTPException(status_code=400, detail="Please upload a repository first so I can analyze it and answer your questions.")
 
+    project.last_accessed = datetime.now(timezone.utc)
+    db.commit()
+
+    extract_dir = project.extract_path or ""
+    extract_dir_abs = os.path.abspath(extract_dir) if extract_dir else ""
     is_architectural = detect_architectural_intent(request.message)
-    files_data = repo_context["files"]
-    extract_dir = repo_context.get("extract_dir", "")
-    total_repo_size = sum(data.get('size', 0) for data in files_data.values())
+    total_repo_size = sum(data.get("size", 0) for data in files_data.values())
     MAX_CONTEXT_CHARS = 500_000
-    
+
     context_str = ""
     use_rag = True
     relevant_chunks = []
-    
+
     if total_repo_size <= MAX_CONTEXT_CHARS:
         use_rag = False
         context_str += "### FULL REPOSITORY CONTEXT\n"
         context_str += "The repository is small enough to include entirely. Here are all the files:\n\n"
-        for path, data in files_data.items():
+        for path in files_data.keys():
             try:
-                with open(os.path.join(extract_dir, path), 'r', encoding='utf-8', errors='ignore') as f:
+                target_path = os.path.abspath(os.path.join(extract_dir_abs, path))
+                if os.path.commonpath([extract_dir_abs, target_path]) != extract_dir_abs:
+                    continue
+                with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
                     content = f.read()
                 context_str += f"--- FILE: {path} ---\n{content}\n\n"
             except Exception:
                 pass
-            
+
     elif is_architectural:
         use_rag = False
         context_str += "### CRITICAL ARCHITECTURAL FILES\n"
         context_str += "The following files represent the core architecture of the system:\n\n"
-        
+
         current_chars = 0
         for path, data in files_data.items():
-            role = data.get('role', 'Other')
+            role = data.get("role", "Other")
             if role in ["Entry Points", "Routing & Controllers", "Data Models & Persistence"]:
-                content_len = data.get('size', 0)
+                content_len = data.get("size", 0)
                 if current_chars + content_len <= MAX_CONTEXT_CHARS:
                     try:
-                        with open(os.path.join(extract_dir, path), 'r', encoding='utf-8', errors='ignore') as f:
+                        target_path = os.path.abspath(os.path.join(extract_dir_abs, path))
+                        if os.path.commonpath([extract_dir_abs, target_path]) != extract_dir_abs:
+                            continue
+                        with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
                             content = f.read()
                         context_str += f"--- FILE: {path} ({role}) ---\n{content}\n\n"
                         current_chars += content_len
                     except Exception:
                         pass
 
-        G = repo_context["graph"]
+        graph_payload = json.loads(project.graph_json or '{"nodes": [], "edges": []}')
+        G = nx.DiGraph()
+        for node in graph_payload.get("nodes", []):
+            if "id" in node:
+                G.add_node(node["id"])
+        for edge in graph_payload.get("edges", []):
+            if "source" in edge and "target" in edge:
+                G.add_edge(edge["source"], edge["target"])
+
         in_degrees = dict(G.in_degree())
         top_central_files = sorted(in_degrees.items(), key=lambda x: x[1], reverse=True)[:3]
-        
+
         if top_central_files:
             context_str += "### CRITICAL ARCHITECTURAL COMPONENTS (GRAPH DEPENDENCIES)\n"
             for node, degree in top_central_files:
                 if node in files_data:
-                    role = files_data[node].get('role', 'Other')
+                    role = files_data[node].get("role", "Other")
                     if role not in ["Entry Points", "Routing & Controllers", "Data Models & Persistence"]:
                         try:
-                            with open(os.path.join(extract_dir, node), 'r', encoding='utf-8', errors='ignore') as f:
+                            target_path = os.path.abspath(os.path.join(extract_dir_abs, node))
+                            if os.path.commonpath([extract_dir_abs, target_path]) != extract_dir_abs:
+                                continue
+                            with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
                                 content = f.read()
                             if current_chars + len(content[:1500]) <= MAX_CONTEXT_CHARS:
                                 context_str += f"--- CENTRAL FILE: {node} (Referenced {degree} times) ---\n"
@@ -257,21 +421,22 @@ async def chat_with_repo(request: ChatRequest):
 
     if use_rag:
         top_k = 8
-        relevant_chunks = await repo_context["search_index"].search_async(request.message, top_k=top_k)
+        search_index = VectorSearchIndex(project.id, current_user.id)
+        relevant_chunks = await search_index.search_async(request.message, top_k=top_k)
 
     selected_file = request.context.get("selectedFile")
+    selected_file_path = selected_file.get("path") if isinstance(selected_file, dict) else None
     if selected_file:
         context_str += "### ACTIVE FILE CONTEXT\n"
-        context_str += f"The user is currently inspecting the following file: {selected_file.get('path')}\n"
+        context_str += f"The user is currently inspecting the following file: {selected_file_path}\n"
         context_str += f"Imports: {', '.join(selected_file.get('imports', []))}\n"
         context_str += f"Content:\n{selected_file.get('content', '')}\n\n"
         context_str += "IMPORTANT: If the user says 'this file', 'here', or asks to summarize/explain without naming a file, assume they are talking about the ACTIVE FILE above. Analyze this specific file in priority.\n\n"
 
-    if repo_context["repo_map"]:
-        context_str += f"{repo_context['repo_map']}\n\n"
+    if project.repo_map:
+        context_str += f"{project.repo_map}\n\n"
 
     if use_rag:
-        extract_dir_abs = os.path.abspath(extract_dir) if extract_dir else ""
         populated_snippets = []
         if extract_dir_abs and os.path.isdir(extract_dir_abs):
             for chunk in relevant_chunks:
@@ -293,7 +458,7 @@ async def chat_with_repo(request: ChatRequest):
 
         if not populated_snippets:
             context_str += "### CODE SNIPPETS\nNo direct matches found, but here is a list of available files:\n"
-            context_str += "\n".join(list(repo_context["files"].keys())[:20]) + "\n\n"
+            context_str += "\n".join(list(files_data.keys())[:20]) + "\n\n"
         else:
             context_str += "### CODE SNIPPETS\nHere are the relevant snippets from the repository.\n\n"
             for chunk in populated_snippets:
@@ -330,20 +495,42 @@ When asked to evaluate architecture, find flaws, suggest improvements, or explai
         response = await call_gemini_async(
             model_name="gemini-2.5-flash",
             contents=[context_str + f"\n\nUSER QUESTION: {request.message}"],
-            system_instruction=system_instruction
+            system_instruction=system_instruction,
         )
-        
-        if not response.text:
-            return {"reply": "I could not find that information in the uploaded documents."}
-            
-        return {"reply": response.text}
+
+        reply = response.text if response.text else "I could not find that information in the uploaded documents."
+
+        now = datetime.now(timezone.utc)
+        user_msg = ChatMessage(
+            project_id=project.id,
+            user_id=current_user.id,
+            role="user",
+            content=request.message,
+            selected_file=selected_file_path,
+            created_at=now,
+        )
+        assistant_msg = ChatMessage(
+            project_id=project.id,
+            user_id=current_user.id,
+            role="assistant",
+            content=reply,
+            selected_file=selected_file_path,
+            created_at=now,
+        )
+        db.add(user_msg)
+        db.add(assistant_msg)
+        project.last_accessed = now
+        db.commit()
+
+        return {"reply": reply}
 
     except Exception as e:
         print(f"Gemini API Error: {str(e)}")
         error_msg = str(e).lower()
         detailed_error = str(e)
-        if hasattr(e, 'message'): detailed_error = e.message
-        
+        if hasattr(e, "message"):
+            detailed_error = e.message
+
         if "api_key" in error_msg or "401" in error_msg:
             raise HTTPException(status_code=401, detail=f"Invalid Gemini API key. ({detailed_error})")
         elif "quota" in error_msg or "429" in error_msg:
@@ -355,17 +542,140 @@ When asked to evaluate architecture, find flaws, suggest improvements, or explai
 
 
 @router.post("/api/generate-docs")
-async def generate_docs(request: DocsRequest):
-    if request.session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found or expired.")
-    
-    sessions[request.session_id]["last_accessed"] = time.time()
-    
+async def generate_docs(
+    request: DocsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, request.session_id, current_user.id)
+
     try:
-        docs = await generate_project_docs(request.session_id, force=request.force)
+        docs = await generate_project_docs(project, db, force=request.force)
         return {"docs": docs}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         print(f"Docs Generation Error: {e}")
         raise HTTPException(status_code=500, detail="Failed to generate documentation.")
+
+
+@router.get("/api/projects", response_model=list[ProjectSummary])
+async def list_projects(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    projects = (
+        db.query(Project)
+        .filter(Project.user_id == current_user.id)
+        .order_by(Project.last_accessed.desc())
+        .all()
+    )
+
+    summaries: list[ProjectSummary] = []
+    for p in projects:
+        file_count = 0
+        if p.files_json:
+            try:
+                file_count = len(json.loads(p.files_json))
+            except Exception:
+                file_count = 0
+        summaries.append(
+            ProjectSummary(
+                id=p.id,
+                task_id=p.task_id,
+                name=p.name,
+                source_type=p.source_type,
+                source_url=p.source_url,
+                status=p.status,
+                message=p.message,
+                error=p.error,
+                file_count=file_count,
+                created_at=p.created_at,
+                last_accessed=p.last_accessed,
+            )
+        )
+    return summaries
+
+
+@router.get("/api/projects/{project_id}")
+async def get_project_detail(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    project.last_accessed = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(project)
+
+    graph = json.loads(project.graph_json) if project.graph_json else {"nodes": [], "edges": []}
+    files = json.loads(project.files_json) if project.files_json else {}
+    file_tree = json.loads(project.file_tree_json) if project.file_tree_json else []
+    audit_results = json.loads(project.audit_results_json) if project.audit_results_json else {}
+
+    return {
+        "id": project.id,
+        "session_id": project.id,
+        "task_id": project.task_id,
+        "name": project.name,
+        "source_type": project.source_type,
+        "source_url": project.source_url,
+        "status": project.status,
+        "message": project.message,
+        "error": project.error,
+        "graph": graph,
+        "files": files,
+        "file_tree": file_tree,
+        "audit_results": audit_results,
+        "docs_markdown": project.docs_markdown,
+        "created_at": project.created_at,
+        "last_accessed": project.last_accessed,
+    }
+
+
+@router.delete("/api/projects/{project_id}")
+async def delete_project(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    workspace_dir = _resolve_workspace_dir(project, current_user.id)
+
+    delete_project_workspace(workspace_dir)
+    delete_session_chunks(project.id, current_user.id)
+
+    db.delete(project)
+    db.commit()
+    return {"message": "Project deleted successfully"}
+
+
+@router.get("/api/projects/{project_id}/messages", response_model=list[ChatMessageResponse])
+async def get_project_messages(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    messages = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.project_id == project.id, ChatMessage.user_id == current_user.id)
+        .order_by(ChatMessage.created_at.asc())
+        .all()
+    )
+    return messages
+
+
+@router.delete("/api/projects/{project_id}/messages")
+async def delete_project_messages(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    db.query(ChatMessage).filter(
+        ChatMessage.project_id == project.id,
+        ChatMessage.user_id == current_user.id,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"message": "Chat history cleared"}

@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { RequireAuth } from "@/components/RequireAuth";
+import { useAuthStore } from "@/store/useAuthStore";
 import { useStore } from "@/store/useStore";
 import { MarkdownViewer } from "@/components/MarkdownViewer";
 import toast from "react-hot-toast";
@@ -78,23 +80,23 @@ function FindingCard({ finding, filePath }: { finding: AuditFinding, filePath: s
   );
 }
 
-export default function AuditDashboard() {
+function AuditContent() {
   const router = useRouter();
-  const { graphData, reset, currentTaskId, isRestoring, restoreSession } = useStore();
+  const user = useAuthStore((s) => s.user);
+  const isHydrated = useAuthStore((s) => s.isHydrated);
+  const { graphData, reset, isRestoring, restoreSession } = useStore();
 
   useEffect(() => {
-    if (!graphData) {
-      if (currentTaskId && !isRestoring) {
-        restoreSession(currentTaskId).catch(() => {
-          toast.error("Session expired or missing. Please upload a repository.");
-          router.replace("/");
-        });
-      } else if (!currentTaskId && !isRestoring) {
-        toast.error("Session expired or missing. Please upload a repository.");
-        router.replace("/");
-      }
+    if (!isHydrated || !user) return;
+    if (!graphData && !isRestoring) {
+      void restoreSession().then((ok) => {
+        if (!ok) {
+          toast.error("No active project found. Please open or upload a repository.");
+          router.replace("/projects");
+        }
+      });
     }
-  }, [graphData, currentTaskId, isRestoring, restoreSession, router]);
+  }, [isHydrated, user, graphData, isRestoring, restoreSession, router]);
 
   const handleReset = () => {
     reset();
@@ -194,5 +196,13 @@ export default function AuditDashboard() {
         </main>
       </div>
     </>
+  );
+}
+
+export default function AuditDashboard() {
+  return (
+    <RequireAuth>
+      <AuditContent />
+    </RequireAuth>
   );
 }

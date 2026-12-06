@@ -1,32 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
+import toast from "react-hot-toast";
+import { Terminal, Copy, Check } from "lucide-react";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { useAuthStore } from "@/store/useAuthStore";
 import { useStore } from "@/store/useStore";
-import toast from "react-hot-toast";
-import { Terminal, Copy, Check } from "lucide-react";
 
-export default function Clipage() {
+export default function CliPage() {
   const router = useRouter();
-  const { graphData, reset, currentTaskId, isRestoring, restoreSession } = useStore();
+  const user = useAuthStore((s) => s.user);
+  const { reset } = useStore();
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!graphData) {
-      if (currentTaskId && !isRestoring) {
-        restoreSession(currentTaskId).catch(() => {
-          toast.error("Session expired or missing. Please upload a repository.");
-          router.replace("/");
-        });
-      } else if (!currentTaskId && !isRestoring) {
-        toast.error("Session expired or missing. Please upload a repository.");
-        router.replace("/");
-      }
-    }
-  }, [graphData, currentTaskId, isRestoring, restoreSession, router]);
 
   const handleReset = () => {
     reset();
@@ -47,22 +35,13 @@ export default function Clipage() {
     }
   };
 
-  if (isRestoring || !graphData) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-surface h-screen">
-        <span className="material-symbols-outlined animate-spin text-[3rem] text-primary mb-4">progress_activity</span>
-        <h2 className="font-h2 text-h2 text-on-surface">Restoring Session...</h2>
-      </div>
-    );
-  }
-
   return (
     <>
-      <TopAppBar onReset={handleReset} />
+      <TopAppBar onReset={user ? handleReset : undefined} />
       <div className="flex-1 flex overflow-hidden relative pt-14">
         <SideNav />
-        <main className="flex-1 ml-16 overflow-y-auto bg-surface-container p-8">
-          <ErrorBoundary sectionName="CLI Dashboard" onReset={handleReset}>
+        <main className={`flex-1 ${user ? "ml-16" : ""} overflow-y-auto bg-surface-container p-8`}>
+          <ErrorBoundary sectionName="CLI Dashboard" onReset={user ? handleReset : undefined}>
             <div className="max-w-4xl mx-auto pb-20">
               <div className="mb-8">
                 <div className="flex items-center gap-3 mb-2">
@@ -73,7 +52,7 @@ export default function Clipage() {
                   Run the same application locally through the CLI and use it without requiring an online connection.
                 </p>
               </div>
-              
+
               <div className="bg-surface rounded-xl border border-outline-variant shadow-sm overflow-hidden mb-8">
                 <div className="p-6 border-b border-outline-variant bg-surface-bright">
                   <h2 className="text-xl font-bold text-on-surface">Install the CLI</h2>
@@ -81,7 +60,7 @@ export default function Clipage() {
                     Run the following command in your terminal to install the DocSwarm CLI globally on your machine.
                   </p>
                 </div>
-                
+
                 <div className="p-6">
                   <div className="relative group">
                     <div className="flex items-center bg-[#1e1e1e] rounded-lg p-4 font-code text-sm text-[#d4d4d4] overflow-x-auto">

@@ -1,27 +1,33 @@
+import json
 import os
-from typing import Dict, Any
-from utils.state import sessions
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from db.models import Project
 from services.ai_service import call_gemini_async
 
-async def generate_project_docs(session_id: str, force: bool = False) -> str:
-    if session_id not in sessions:
-        raise ValueError("Session not found")
-        
-    session_data = sessions[session_id]
-    
+
+async def generate_project_docs(project: Project, db: Session, force: bool = False) -> str:
     # Return cached docs if they exist unless forced regeneration is requested
-    if not force and "docs" in session_data and session_data["docs"]:
-        return session_data["docs"]
-        
-    repo_map = session_data.get("repo_map", "")
-    files_data = session_data.get("files", {})
-    extract_dir = session_data.get("extract_dir", "")
-    
+    if not force and project.docs_markdown:
+        project.last_accessed = datetime.now(timezone.utc)
+        db.commit()
+        return project.docs_markdown
+
+    extract_dir = project.extract_path or ""
+    if not extract_dir or not os.path.isdir(extract_dir):
+        raise ValueError("Project workspace not found on disk.")
+
+    extract_dir_abs = os.path.abspath(extract_dir)
+    repo_map = project.repo_map or ""
+    files_data = json.loads(project.files_json or "{}")
+
     # 1. Gather context
     MAX_CHARS = 100000
     current_chars = 0
     context_str = f"{repo_map}\n\n### CRITICAL API & CONFIGURATION FILES\n\n"
-    
+
     # Prioritize Routes, Controllers, Entry Points, and Configs to generate API docs and Setup guides
     for path, data in files_data.items():
         role = data.get("role", "Other")
@@ -29,13 +35,16 @@ async def generate_project_docs(session_id: str, force: bool = False) -> str:
             content_len = data.get("size", 0)
             if current_chars + content_len <= MAX_CHARS:
                 try:
-                    with open(os.path.join(extract_dir, path), 'r', encoding='utf-8', errors='ignore') as f:
+                    target_path = os.path.abspath(os.path.join(extract_dir_abs, path))
+                    if os.path.commonpath([extract_dir_abs, target_path]) != extract_dir_abs:
+                        continue
+                    with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
                         content = f.read()
                     context_str += f"--- FILE: {path} ({role}) ---\n{content}\n\n"
                     current_chars += content_len
                 except Exception:
                     pass
-                    
+
     system_instruction = """You are an expert Technical Writer and Software Architect.
 Your task is to generate comprehensive, professional Markdown documentation for the provided repository.
 
@@ -75,16 +84,17 @@ Make the documentation elegant, readable, and highly accurate.
         response = await call_gemini_async(
             model_name="gemini-2.5-flash",
             contents=[prompt],
-            system_instruction=system_instruction
+            system_instruction=system_instruction,
         )
-        
+
         docs_content = response.text
         if not docs_content:
             raise ValueError("LLM returned empty documentation.")
-            
-        # Cache it
-        sessions[session_id]["docs"] = docs_content
+
+        project.docs_markdown = docs_content
+        project.last_accessed = datetime.now(timezone.utc)
+        db.commit()
         return docs_content
-        
+
     except Exception as e:
         raise ValueError(f"Failed to generate documentation: {str(e)}")

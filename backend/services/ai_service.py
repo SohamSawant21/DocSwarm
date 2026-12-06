@@ -42,9 +42,15 @@ async def get_embeddings_async(texts: List[str]) -> List[List[float]]:
     return [e.values for e in response.embeddings]
 
 class VectorSearchIndex:
-    def __init__(self, session_id: str):
+    def __init__(self, session_id: str, user_id: str):
         self.session_id = session_id
-        self.chunk_count = 0
+        self.user_id = user_id
+        self._where_filter: Dict[str, Any] = {
+            "$and": [
+                {"session_id": self.session_id},
+                {"user_id": self.user_id},
+            ]
+        }
 
     async def add_chunks_async(self, chunks: List[CodeChunk]):
         if not chunks:
@@ -64,6 +70,7 @@ class VectorSearchIndex:
                 ids = [str(uuid.uuid4()) for _ in batch_texts]
                 metadatas = [{
                     "session_id": self.session_id,
+                    "user_id": self.user_id,
                     "file_path": c.file_path,
                     "start_line": c.start_line,
                     "end_line": c.end_line
@@ -76,7 +83,6 @@ class VectorSearchIndex:
                         metadatas=metadatas
                     )
                 await asyncio.to_thread(_upsert)
-                self.chunk_count += len(batch_chunks)
 
         tasks = []
         for i in range(0, len(corpus), batch_size):
@@ -93,17 +99,15 @@ class VectorSearchIndex:
         if top_k <= 0:
             return []
 
-        available_count = self.chunk_count
-        if available_count == 0:
-            def _count():
-                existing = collection.get(where={"session_id": self.session_id}, include=[])
-                return len(existing.get("ids") or [])
+        def _count():
+            existing = collection.get(where=self._where_filter, include=[])
+            return len(existing.get("ids") or [])
 
-            try:
-                available_count = await asyncio.to_thread(_count)
-            except Exception as e:
-                print(f"ChromaDB count error: {e}")
-                return []
+        try:
+            available_count = await asyncio.to_thread(_count)
+        except Exception as e:
+            print(f"ChromaDB count error: {e}")
+            return []
 
         if available_count == 0:
             return []
@@ -120,7 +124,7 @@ class VectorSearchIndex:
             return collection.query(
                 query_embeddings=query_emb,
                 n_results=n_results,
-                where={"session_id": self.session_id}
+                where=self._where_filter
             )
             
         try:
@@ -142,9 +146,18 @@ class VectorSearchIndex:
                 
         return found_chunks
 
-def delete_session_chunks(session_id: str):
+def delete_session_chunks(session_id: str, user_id: str | None = None):
     try:
-        collection.delete(where={"session_id": session_id})
+        if user_id:
+            where_filter: Dict[str, Any] = {
+                "$and": [
+                    {"session_id": session_id},
+                    {"user_id": user_id},
+                ]
+            }
+        else:
+            where_filter = {"session_id": session_id}
+        collection.delete(where=where_filter)
     except Exception as e:
         print(f"Failed to delete chroma docs for {session_id}: {e}")
 

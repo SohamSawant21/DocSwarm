@@ -1,18 +1,17 @@
-import time
 import os
-import shutil
-import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
+from sqlalchemy.orm import sessionmaker
 
-from utils.state import sessions, tasks, SESSION_TTL
-from services.ai_service import delete_session_chunks
-from db.database import init_db
-from api.routes import router
 from api.auth_routes import auth_router
+from api.routes import router
+from db.database import SessionLocal, init_db
+from db.models import Project
 
 load_dotenv()
 
@@ -24,61 +23,33 @@ def _get_cors_origins() -> list[str]:
     origins = [origin.strip().rstrip("/") for origin in raw_origins.split(",") if origin.strip()]
     return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
-def cleanup_session(session_id: str):
-    if session_id in sessions:
-        session_data = sessions.pop(session_id)
-        # Cleanup temp dir
-        tmpdirname = session_data.get("tmpdirname")
-        if tmpdirname and os.path.exists(tmpdirname):
-            try:
-                shutil.rmtree(tmpdirname)
-            except Exception as e:
-                print(f"Failed to delete temp dir {tmpdirname}: {e}")
-                
-        # Cleanup ChromaDB
-        try:
-            delete_session_chunks(session_id)
-        except Exception as e:
-            print(f"Failed to delete chroma docs for {session_id}: {e}")
 
-    # Remove tasks associated with the evicted session to avoid stale task state
-    matching_tasks = [tid for tid, tdata in tasks.items() if tdata.get("session_id") == session_id]
-    for tid in matching_tasks:
-        tasks.pop(tid, None)
+def recover_orphaned_projects(session_factory: sessionmaker = SessionLocal) -> int:
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        updated = (
+            db.query(Project)
+            .filter(Project.status == "processing")
+            .update(
+                {
+                    Project.status: "failed",
+                    Project.message: "Processing interrupted",
+                    Project.error: "Server restarted during processing",
+                    Project.last_accessed: now,
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return int(updated or 0)
 
-async def session_cleanup_task():
-    while True:
-        try:
-            now = time.time()
-            expired = [sid for sid, data in sessions.items() if now - data.get("last_accessed", now) > SESSION_TTL]
-            for sid in expired:
-                print(f"Cleaning up expired session {sid}")
-                cleanup_session(sid)
-                
-            # Also clean up old tasks to prevent memory leak there
-            expired_tasks = [tid for tid, tdata in tasks.items() if now - tdata.get("created_at", now) > SESSION_TTL * 2]
-            for tid in expired_tasks:
-                tasks.pop(tid, None)
-                
-        except asyncio.CancelledError:
-            break
-        except Exception as e:
-            print(f"Cleanup task error: {e}")
-        await asyncio.sleep(60)  # Run every minute
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    task = asyncio.create_task(session_cleanup_task())
+    recover_orphaned_projects()
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    # On shutdown, clean up ALL sessions to not leave dangling temp dirs
-    for sid in list(sessions.keys()):
-        cleanup_session(sid)
+
 
 app = FastAPI(title="DocSwarm GraphOS API", lifespan=lifespan)
 
