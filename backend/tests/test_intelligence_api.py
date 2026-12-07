@@ -18,6 +18,10 @@ from db.database import Base, ensure_project_intelligence_columns, get_db
 from db.models import Project
 from main import app
 from services import ai_service, github_service
+from services.intelligence_service import (
+    analyze_graph_intelligence,
+    format_intelligence_summary_for_prompt,
+)
 import utils.storage as storage_utils
 
 
@@ -426,6 +430,138 @@ class TestIntelligenceAPI(unittest.IsolatedAsyncioTestCase):
         mock_process_upload.assert_awaited_once()
         self.assertIn("github_download_ms", mock_process_upload.call_args.kwargs)
         self.assertGreaterEqual(mock_process_upload.call_args.kwargs["github_download_ms"], 0)
+
+    def test_format_intelligence_summary_for_prompt(self):
+        self.assertEqual(format_intelligence_summary_for_prompt(None), "")
+        self.assertEqual(format_intelligence_summary_for_prompt({}), "")
+
+        import networkx as nx
+        G = nx.DiGraph([
+            ("app.py", "routes.py"),
+            ("routes.py", "hub.py"),
+            ("svc1.py", "hub.py"),
+            ("svc2.py", "hub.py"),
+            ("cyc_a.py", "cyc_b.py"),
+            ("cyc_b.py", "cyc_a.py"),
+        ])
+        files_data = {
+            "app.py": {"label": "app.py", "role": "Entry Points", "imports": ["routes"]},
+            "routes.py": {"label": "routes.py", "role": "Routing & Controllers", "imports": ["hub"]},
+            "svc1.py": {"label": "svc1.py", "role": "Services & Utilities", "imports": ["hub"]},
+            "svc2.py": {"label": "svc2.py", "role": "Services & Utilities", "imports": ["hub"]},
+            "hub.py": {"label": "hub.py", "role": "Data Models & Persistence", "imports": []},
+            "cyc_a.py": {"label": "cyc_a.py", "role": "Services & Utilities", "imports": ["cyc_b"]},
+            "cyc_b.py": {"label": "cyc_b.py", "role": "Services & Utilities", "imports": ["cyc_a"]},
+        }
+        audits = [
+            {
+                "file_path": "hub.py",
+                "is_safe": False,
+                "findings": [
+                    {
+                        "issue_type": "SQL Injection",
+                        "severity": "Critical",
+                        "location": "line 10",
+                        "description": "Unsafe SQL",
+                        "evidence": "cursor.execute(sql)",
+                        "remediation": "Use params",
+                    }
+                ],
+            }
+        ]
+        intel = analyze_graph_intelligence(G, files_data, audits)
+        summary = format_intelligence_summary_for_prompt(
+            intel,
+            telemetry={
+                "total_files_parsed": 7,
+                "total_edges_resolved": 6,
+                "static_triage_skipped": 6,
+                "audit_cache_hits": 0,
+                "audit_llm_calls_avoided": 6,
+            },
+        )
+        self.assertIn("COMPUTED ARCHITECTURE INTELLIGENCE", summary)
+        self.assertIn(f"{intel['health']['score']}/100 (Grade {intel['health']['grade']})", summary)
+        self.assertIn("cyc_a.py -> cyc_b.py -> cyc_a.py", summary)
+        self.assertIn("`hub.py`", summary)
+        self.assertIn("fan_in=3", summary)
+        self.assertIn("app.py -> routes.py -> hub.py", summary)
+        self.assertLessEqual(len(summary), 2500)
+
+        truncated = format_intelligence_summary_for_prompt(intel, max_chars=180)
+        self.assertLessEqual(len(truncated), 180)
+        self.assertTrue(truncated.endswith("...[TRUNCATED]"))
+
+    def test_chat_grounding_injects_graph_intelligence(self):
+        user_id, headers = self._signup_user("chatground@example.com", "Chat Ground")
+        project_id = str(uuid.uuid4())
+        workspace_dir = storage_utils.get_project_workspace_dir(user_id, project_id)
+        extract_dir = os.path.join(workspace_dir, "extracted")
+        os.makedirs(extract_dir, exist_ok=True)
+
+        for fname, code in {
+            "app.py": "import hub\n",
+            "svc.py": "import hub\n",
+            "hub.py": "import svc\n",
+        }.items():
+            with open(os.path.join(extract_dir, fname), "w", encoding="utf-8") as f:
+                f.write(code)
+
+        graph_payload = {
+            "nodes": [
+                {"id": "app.py", "data": {"label": "app.py"}},
+                {"id": "svc.py", "data": {"label": "svc.py"}},
+                {"id": "hub.py", "data": {"label": "hub.py"}},
+            ],
+            "edges": [
+                {"id": "e0", "source": "app.py", "target": "hub.py"},
+                {"id": "e1", "source": "svc.py", "target": "hub.py"},
+                {"id": "e2", "source": "hub.py", "target": "svc.py"},
+            ],
+        }
+        files_payload = {
+            "app.py": {"label": "app.py", "role": "Entry Points", "imports": ["hub"], "size": 12},
+            "svc.py": {"label": "svc.py", "role": "Services & Utilities", "imports": ["hub"], "size": 12},
+            "hub.py": {"label": "hub.py", "role": "Data Models & Persistence", "imports": ["svc"], "size": 12},
+        }
+
+        with self.TestingSessionLocal() as db:
+            db.add(
+                Project(
+                    id=project_id,
+                    task_id=str(uuid.uuid4()),
+                    user_id=user_id,
+                    name="ground-repo",
+                    source_type="zip",
+                    status="completed",
+                    extract_path=extract_dir,
+                    graph_json=json.dumps(graph_payload),
+                    files_json=json.dumps(files_payload),
+                    file_tree_json="[]",
+                    audit_results_json="{}",
+                    repo_map="BLUEPRINT",
+                )
+            )
+            db.commit()
+
+        mock_gemini = AsyncMock(return_value=SimpleNamespace(text="Grounded reply"))
+        with patch("api.routes.client", object()), \
+             patch("api.routes.call_gemini_async", new=mock_gemini):
+            resp = self.client.post(
+                "/api/chat",
+                json={"session_id": project_id, "message": "What are the architectural weaknesses?", "context": {}},
+                headers=headers,
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"reply": "Grounded reply"})
+        sent_prompt = mock_gemini.call_args.kwargs["contents"][0]
+        sent_sys = mock_gemini.call_args.kwargs["system_instruction"]
+        self.assertIn("COMPUTED ARCHITECTURE INTELLIGENCE", sent_prompt)
+        self.assertIn("Health Score:", sent_prompt)
+        self.assertIn("hub.py", sent_prompt)
+        self.assertIn("svc.py", sent_prompt)
+        self.assertIn("COMPUTED ARCHITECTURE INTELLIGENCE", sent_sys)
 
 
 if __name__ == "__main__":

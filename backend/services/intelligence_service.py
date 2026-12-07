@@ -868,3 +868,111 @@ def get_or_backfill_project_intelligence(project: Any, db: Any) -> tuple[dict, d
     db.commit()
 
     return intelligence, telemetry
+
+
+def format_intelligence_summary_for_prompt(
+    intelligence: dict | None,
+    telemetry: dict | None = None,
+    max_chars: int = 2500,
+) -> str:
+    """Format a compact, deterministic Markdown summary of graph intelligence for LLM prompt grounding."""
+    if not intelligence:
+        return ""
+
+    lines: list[str] = ["### COMPUTED ARCHITECTURE INTELLIGENCE (DETERMINISTIC GRAPH ANALYSIS)"]
+
+    health = intelligence.get("health") or {}
+    score = health.get("score", 0)
+    grade = health.get("grade", "N/A")
+    breakdown = health.get("breakdown") or []
+    penalties = [
+        f"{item.get('category')}: -{item.get('penalty')} ({item.get('reason')})"
+        for item in breakdown
+        if int(item.get("penalty") or 0) > 0
+    ]
+    penalty_summary = "; ".join(penalties) if penalties else "No structural penalties detected"
+    lines.append(f"- **Health Score:** {score}/100 (Grade {grade}) — {penalty_summary}")
+
+    cycles = intelligence.get("cycles") or {}
+    scc_count = int(cycles.get("scc_count") or 0)
+    cyclic_nodes = int(cycles.get("total_cyclic_nodes") or 0)
+    cycle_list = cycles.get("cycles") or []
+    if scc_count == 0:
+        lines.append("- **Circular Dependencies:** 0 SCCs involving 0 files.")
+    else:
+        cycle_chains = [
+            " -> ".join([*(c.get("nodes") or []), (c.get("nodes") or [""])[0]])
+            for c in cycle_list[:5]
+            if c.get("nodes")
+        ]
+        lines.append(
+            f"- **Circular Dependencies:** {scc_count} SCC(s) involving {cyclic_nodes} file(s)."
+            + (f" Sample cycles: {'; '.join(cycle_chains)}" if cycle_chains else "")
+        )
+
+    bottlenecks = intelligence.get("bottlenecks") or []
+    if bottlenecks:
+        bn_items = [
+            (
+                f"`{b.get('file_path')}` ({b.get('role')}, fan_in={b.get('fan_in')}, "
+                f"fan_out={b.get('fan_out')}, instability={b.get('instability')}, "
+                f"centrality={b.get('betweenness_centrality')})"
+            )
+            for b in bottlenecks[:5]
+        ]
+        lines.append(f"- **Top Bottlenecks / God Files:** {'; '.join(bn_items)}")
+    else:
+        lines.append("- **Top Bottlenecks / God Files:** None identified.")
+
+    orphans = intelligence.get("orphans") or []
+    if orphans:
+        sample_orphans = ", ".join(f"`{o.get('file_path')}`" for o in orphans[:8])
+        lines.append(
+            f"- **Orphan / Dead-Code Candidates (static import candidates only):** "
+            f"{len(orphans)} candidate(s) — {sample_orphans}"
+        )
+    else:
+        lines.append("- **Orphan / Dead-Code Candidates (static import candidates only):** 0 candidates.")
+
+    vuln_prop = intelligence.get("vulnerability_propagation") or {}
+    direct_vuln = int(vuln_prop.get("direct_vulnerable_files") or 0)
+    exposed_files = int(vuln_prop.get("transitively_exposed_files") or 0)
+    exposed_ep = int(vuln_prop.get("exposed_entry_points") or 0)
+    chains = vuln_prop.get("chains") or []
+    if direct_vuln == 0:
+        lines.append("- **Security Exposure Propagation:** 0 vulnerable files, 0 transitively exposed files, 0 exposed entry points/routes.")
+    else:
+        sample_paths: list[str] = []
+        for chain in chains:
+            for p in chain.get("sample_chains") or []:
+                sample_paths.append(" -> ".join(p))
+                if len(sample_paths) >= 5:
+                    break
+            if len(sample_paths) >= 5:
+                break
+        if not sample_paths:
+            sample_paths = [
+                f"{c.get('vulnerable_file')} ({c.get('highest_severity')})"
+                for c in chains[:5]
+            ]
+        lines.append(
+            f"- **Security Exposure Propagation:** {direct_vuln} direct vulnerable file(s), "
+            f"{exposed_files} transitively exposed file(s), {exposed_ep} exposed entry point(s)/route(s). "
+            f"Shortest exposure chains: {'; '.join(sample_paths)}"
+        )
+
+    if telemetry:
+        lines.append(
+            "- **Pipeline Telemetry:** "
+            f"{telemetry.get('total_files_parsed', 0)} files parsed, "
+            f"{telemetry.get('total_edges_resolved', 0)} edges resolved, "
+            f"{telemetry.get('static_triage_skipped', 0)} triage skipped, "
+            f"{telemetry.get('audit_cache_hits', 0)} cache hits, "
+            f"{telemetry.get('audit_llm_calls_avoided', 0)} LLM calls avoided"
+        )
+
+    summary = "\n".join(lines)
+    if len(summary) > max_chars:
+        suffix = "\n...[TRUNCATED]"
+        summary = summary[: max(0, max_chars - len(suffix))].rstrip() + suffix
+    return summary

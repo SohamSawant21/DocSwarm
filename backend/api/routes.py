@@ -24,6 +24,7 @@ from services.github_service import process_github_task
 from services.intelligence_service import (
     build_digraph_from_payload,
     compute_blast_radius,
+    format_intelligence_summary_for_prompt,
     get_or_backfill_project_intelligence,
 )
 from services.upload_service import process_upload_task
@@ -443,6 +444,16 @@ async def chat_with_repo(
     if project.repo_map:
         context_str += f"{project.repo_map}\n\n"
 
+    intelligence_summary = ""
+    try:
+        intelligence, telemetry = get_or_backfill_project_intelligence(project, db)
+        intelligence_summary = format_intelligence_summary_for_prompt(intelligence, telemetry)
+    except Exception:
+        intelligence_summary = ""
+
+    if intelligence_summary:
+        context_str += f"{intelligence_summary}\n\n"
+
     if use_rag:
         populated_snippets = []
         if extract_dir_abs and os.path.isdir(extract_dir_abs):
@@ -496,7 +507,8 @@ When asked to evaluate architecture, find flaws, suggest improvements, or explai
 1. Ground every claim in the provided codebase context. Always cite specific file names, classes, or function names when making a point.
 2. For IMPLEMENTATION questions, rely on ACTIVE FILE CONTEXT or CODE SNIPPETS.
 3. If the answer cannot be reasonably inferred from any provided source, clearly state: "I could not find sufficient evidence in the uploaded documents to answer that." Do not hallucinate external details.
-4. Format your responses elegantly using Markdown, bullet points, and code blocks for readability. Maintain a professional, authoritative, yet helpful tone."""
+4. Format your responses elegantly using Markdown, bullet points, and code blocks for readability. Maintain a professional, authoritative, yet helpful tone.
+5. When the user asks about architecture weaknesses, refactoring risk, blast radius, or code quality, cite the exact deterministic graph metrics (health score, circular dependencies, bottlenecks, fan-in/instability, and vulnerability propagation chains) from COMPUTED ARCHITECTURE INTELLIGENCE without inventing metrics not present in the context."""
 
     try:
         response = await call_gemini_async(

@@ -7,13 +7,14 @@ A full-stack code intelligence workspace that maps repository dependency graphs,
 ## Features
 
 - **Dual Ingestion:** Upload `.zip` archives (`<= 50 MB`, max `15,000` files / `250 MB` extracted, path-traversal guarded) or import public GitHub repositories (`https://github.com/<owner>/<repo>`, auto-resolving default branch with `main`/`master` fallback and `50 MB` streaming cap).
-- **Interactive Dependency Graph (`/dashboard`):** Directed module import graph built with NetworkX and laid out via Dagre in React Flow, with role filtering, test-file toggling, search highlighting, `800`-node contextual subgraph capping for large repositories, and `1920x1080` PNG/SVG export.
+- **Interactive Dependency Graph (`/dashboard`):** Directed module import graph built with NetworkX and laid out via Dagre in React Flow, with role filtering, test-file toggling, search highlighting, interactive **Blast Radius**, **Cycles**, and **Security Exposure** overlays, per-node structural metrics (`fan_in`, `fan_out`, `instability`, `risk_level`), `800`-node contextual subgraph capping for large repositories, and `1920x1080` PNG/SVG export.
+- **Graph Intelligence & Blast-Radius Engine (`/insights`):** Pure deterministic NetworkX analytics (`intelligence_service.py`) providing reverse-BFS Blast Radius impact simulation, Tarjan SCC circular dependency detection, Robert C. Martin Instability ($I = \frac{\text{fan\_out}}{\text{fan\_in} + \text{fan\_out}}$) & God-file bottleneck ranking, static orphan candidates, vulnerability propagation chains to entry points/routes, a transparent 0–100 Health Score (`A`–`F`), pipeline efficiency telemetry (triage skipped, SQLite cache hits, LLM calls avoided, per-stage timings), and one-click deep links into `/dashboard` graph overlays.
 - **File Explorer & Source Viewer:** Virtualized directory tree (`react-virtuoso`) paired with a lazy-loaded read-only Monaco editor (`<= 10 MB` UTF-8 text files, strict `os.path.commonpath` path-containment enforcement).
 - **Two-Stage Security & Architecture Audit (`/audit`):**
   1. Deterministic static triage (`audit_service.py`) scanning for secret patterns, high-risk keywords, Python AST dangerous calls (`eval`, `exec`, `os.system`, `popen`, `subprocess.call/Popen`), and JS/TS `eval`/`child_process.exec`.
   2. Structured JSON review via Gemini (`gemini-2.5-flash`) with SHA-256 SQLite result caching (`audit_cache.db`) and severity sorting (`Critical`, `High`, `Medium`, `Low`).
 - **AI Documentation Generator (`/docs`):** Generates structured Markdown project documentation (`README.md` preview, session caching, `force` regeneration, and client-side download).
-- **Context-Aware AI Chat & Persistent History:** Automatically selects full-repo context (`<= 500,000` chars), architectural blueprint + central files, or per-user/per-project ChromaDB RAG (`text-embedding-004` + disk line-range retrieval), persisting user and assistant messages per project.
+- **Context-Aware AI Chat & Persistent History:** Automatically selects full-repo context (`<= 500,000` chars), architectural blueprint + central files, or per-user/per-project ChromaDB RAG (`text-embedding-004` + disk line-range retrieval), grounds every prompt with computed graph intelligence (`health`, `cycles`, `bottlenecks`, `vulnerability_propagation`), and persists user and assistant messages per project.
 - **Self-Hosted Auth & Persistent Workspaces (`/login`, `/signup`, `/projects`):** Argon2id password hashing (`pwdlib[argon2]`), HS256 JWT access tokens (`PyJWT`), rotating `HttpOnly` refresh cookies with reuse detection, strict `user_id` tenant isolation, and persistent per-user workspaces.
 - **Companion CLI Link (`/cli`):** Public informational page linking to the external `DocSwarm_CLI` installer (`DocSwarm_CLI` is hosted separately and not bundled in this repository).
 
@@ -80,7 +81,9 @@ All routes outside `/api/auth/*` require `Authorization: Bearer <access_token>` 
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/projects` | List authenticated user's projects ordered by `last_accessed` descending |
-| `GET` | `/api/projects/{project_id}` | Hydrate full project graph, files, file tree, audit results, and cached docs |
+| `GET` | `/api/projects/{project_id}` | Hydrate full project graph, files, file tree, audit results, cached docs, intelligence, and telemetry |
+| `GET` | `/api/projects/{project_id}/intelligence` | Return deterministic graph intelligence report (`health`, `cycles`, `bottlenecks`, `orphans`, `vulnerability_propagation`, `node_metrics`) and pipeline telemetry (lazily backfilling legacy projects) |
+| `GET` | `/api/projects/{project_id}/impact?filepath=...` | Compute reverse-BFS blast radius (`direct_dependents`, `transitive_dependents`, `impacted_entry_points`, `impacted_routes`, `impacted_edges`) for a given file |
 | `DELETE` | `/api/projects/{project_id}` | Delete project DB record (cascading messages), disk workspace, and scoped ChromaDB chunks |
 | `GET` | `/api/projects/{project_id}/messages` | List persisted chat history for a project in chronological order |
 | `DELETE` | `/api/projects/{project_id}/messages` | Clear persisted chat history for a project |

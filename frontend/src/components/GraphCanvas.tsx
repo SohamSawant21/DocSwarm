@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import dagre from "dagre";
 import {
@@ -859,17 +860,18 @@ export function GraphCanvas({
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-h1 text-h1 text-on-surface">System Architecture Map</h1>
             {intelligence && (
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${getHealthBadgeClasses(
+              <Link
+                href="/insights"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all hover:shadow-sm hover:opacity-90 ${getHealthBadgeClasses(
                   intelligence.health.grade
                 )}`}
-                title={intelligence.health.breakdown
+                title={`Open Architecture Insights\n${intelligence.health.breakdown
                   .map((b) => `${b.category}: ${b.score}/${b.max_score} (${b.reason})`)
-                  .join("\n")}
+                  .join("\n")}`}
               >
                 <span className="material-symbols-outlined text-[0.9rem]">monitor_heart</span>
                 Health {intelligence.health.score} · {intelligence.health.grade}
-              </span>
+              </Link>
             )}
           </div>
           <p className="font-body-md text-body-md text-on-surface-variant mt-1">

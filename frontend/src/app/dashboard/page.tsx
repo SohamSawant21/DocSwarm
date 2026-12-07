@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
 import { TopAppBar } from "@/components/TopAppBar";
 import { SideNav } from "@/components/SideNav";
@@ -15,6 +15,7 @@ import { useStore } from "@/store/useStore";
 
 function DashboardContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const user = useAuthStore((s) => s.user);
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const {
@@ -30,9 +31,13 @@ function DashboardContent() {
     intelligence,
     isIntelligenceLoading,
     fetchProjectIntelligence,
+    simulateBlastRadius,
+    setGraphOverlayMode,
+    setActiveCycleId,
   } = useStore();
 
   const fetchedIntelligenceForRef = useRef<string | null>(null);
+  const appliedDeepLinkRef = useRef<string | null>(null);
 
   const [rightPanelWidth, setRightPanelWidth] = useState(400);
   const [isResizing, setIsResizing] = useState(false);
@@ -93,6 +98,60 @@ function DashboardContent() {
       void fetchProjectIntelligence(graphData.session_id);
     }
   }, [isHydrated, user, graphData?.session_id, intelligence, isIntelligenceLoading, fetchProjectIntelligence]);
+
+  useEffect(() => {
+    if (!isHydrated || !user || !graphData?.session_id) return;
+
+    const modeParam = searchParams.get("mode");
+    if (!modeParam) return;
+
+    const targetParam = searchParams.get("target");
+    const cycleParam = searchParams.get("cycle");
+    const rawQuery = searchParams.toString();
+    const deepLinkKey = `${graphData.session_id}::${rawQuery}`;
+    if (appliedDeepLinkRef.current === deepLinkKey) return;
+
+    if (modeParam === "cycles" && cycleParam && !intelligence && isIntelligenceLoading) {
+      return;
+    }
+
+    appliedDeepLinkRef.current = deepLinkKey;
+
+    if (modeParam === "blast_radius" && targetParam) {
+      setSelectedNodeId(targetParam);
+      void simulateBlastRadius(graphData.session_id, targetParam);
+    } else if (modeParam === "blast_radius") {
+      setGraphOverlayMode("blast_radius");
+    } else if (modeParam === "cycles") {
+      setGraphOverlayMode("cycles");
+      setActiveCycleId(cycleParam || null);
+      if (cycleParam && intelligence) {
+        const matched = intelligence.cycles.cycles.find((c) => c.id === cycleParam);
+        if (matched?.nodes.length) {
+          setSelectedNodeId(matched.nodes[0]);
+        }
+      }
+    } else if (modeParam === "security") {
+      setGraphOverlayMode("security");
+      if (targetParam) {
+        setSelectedNodeId(targetParam);
+      }
+    }
+
+    router.replace("/dashboard", { scroll: false });
+  }, [
+    isHydrated,
+    user,
+    graphData?.session_id,
+    searchParams,
+    intelligence,
+    isIntelligenceLoading,
+    setSelectedNodeId,
+    simulateBlastRadius,
+    setGraphOverlayMode,
+    setActiveCycleId,
+    router,
+  ]);
 
   const handleReset = () => {
     reset();
@@ -162,10 +221,23 @@ function DashboardContent() {
   );
 }
 
+function DashboardFallback() {
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center bg-surface h-screen">
+      <span className="material-symbols-outlined animate-spin text-[3rem] text-primary mb-4">
+        progress_activity
+      </span>
+      <h2 className="font-h2 text-h2 text-on-surface">Loading Workspace...</h2>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   return (
     <RequireAuth>
-      <DashboardContent />
+      <Suspense fallback={<DashboardFallback />}>
+        <DashboardContent />
+      </Suspense>
     </RequireAuth>
   );
 }
