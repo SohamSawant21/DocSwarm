@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useDeferredValue, useRef, useEffect, useMemo, useCallback } from "react";
+import { useState, useDeferredValue, useRef, useEffect, useCallback } from "react";
 import type { UploadResponse } from "@/types";
 import { Virtuoso, VirtuosoHandle } from "react-virtuoso";
 import { FileNodeRow } from "./FileNode";
@@ -45,9 +45,8 @@ export function FileTree({
   }, [selectedNodeId, flatList]);
 
   // Memoize item data props to prevent unnecessary inline objects
-  const renderItem = useCallback((index: number, item: typeof flatList[0]) => (
+  const renderItem = useCallback((_index: number, item: typeof flatList[0]) => (
     <FileNodeRow
-      index={index}
       item={item}
       expandedFolders={expandedFolders}
       selectedNodeId={selectedNodeId}

@@ -1,7 +1,11 @@
-venv
+venv/
 .env
+__pycache__/
+*.pyc
 docswarm.db
 docswarm.db-journal
 docswarm.db-wal
 docswarm.db-shm
+audit_cache.db
+chroma_db/
 storage/

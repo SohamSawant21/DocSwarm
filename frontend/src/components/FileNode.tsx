@@ -4,7 +4,6 @@ import type { FlatNode } from "@/hooks/useFileTree";
 import { getIconForFile, getIconForFolder } from "@/utils/fileIcons";
 
 export interface FileNodeRowProps {
-  index: number;
   item: FlatNode;
   expandedFolders: Set<string>;
   selectedNodeId: string | null;
@@ -14,7 +13,6 @@ export interface FileNodeRowProps {
 }
 
 export const FileNodeRow = React.memo(({
-  index,
   item,
   expandedFolders,
   selectedNodeId,

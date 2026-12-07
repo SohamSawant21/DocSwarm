@@ -49,15 +49,6 @@
   --color-inverse-on-surface: #f0f0fb;
   --color-on-tertiary-fixed: #390c00;
 
-  --spacing-sm: 0.5000rem;
-  --spacing-lg: 1.5000rem;
-  --spacing-xl: 3rem;
-  --spacing-unit: 0.2500rem;
-  --spacing-gutter: 2rem;
-  --spacing-xs: 0.2500rem;
-  --spacing-md: 1rem;
-  --spacing-container-max: 53.7500rem;
-
   --font-body-lg: var(--font-inter), sans-serif;
   --font-body-md: var(--font-inter), sans-serif;
   --font-h1: var(--font-inter), sans-serif;
@@ -93,6 +84,7 @@
 }
 
 :root {
+  --space-lg: 1.5000rem;
   --text-body-lg: 1.1250rem;
   --text-body-lg--line-height: 1.6;
   --text-body-lg--font-weight: 400;

@@ -29,6 +29,36 @@ const getCategoryIcon = (issueType: string) => {
   return <AlertTriangle size={18} />;
 };
 
+const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
+  py: 'python',
+  ts: 'typescript',
+  tsx: 'tsx',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  jsx: 'jsx',
+  json: 'json',
+  md: 'markdown',
+  css: 'css',
+  html: 'html',
+  yml: 'yaml',
+  yaml: 'yaml',
+  sh: 'bash',
+  sql: 'sql',
+};
+
+function getFenceLanguage(filePath?: string): string {
+  if (!filePath) return 'text';
+  const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
+  return EXTENSION_LANGUAGE_MAP[ext] ?? 'text';
+}
+
+function formatEvidenceMarkdown(evidence: string, filePath?: string): string {
+  const lang = getFenceLanguage(filePath);
+  const fence = evidence.includes('```') ? '````' : '```';
+  return `${fence}${lang}\n${evidence}\n${fence}`;
+}
+
 function FindingCard({ finding, filePath }: { finding: AuditFinding, filePath: string }) {
   const [expanded, setExpanded] = useState(false);
   
@@ -66,7 +96,7 @@ function FindingCard({ finding, filePath }: { finding: AuditFinding, filePath: s
             
             <h4 className="text-sm font-bold text-on-surface mb-2 uppercase tracking-wider">Evidence</h4>
             <div className="mb-4">
-              <MarkdownViewer content={`\`\`\`javascript\n${finding.evidence}\n\`\`\``} />
+              <MarkdownViewer content={formatEvidenceMarkdown(finding.evidence, filePath)} />
             </div>
             
             <h4 className="text-sm font-bold text-on-surface mb-2 uppercase tracking-wider">Recommended Remediation</h4>

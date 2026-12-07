@@ -105,13 +105,17 @@ function ProjectsContent() {
                   <p className="text-on-surface-variant">Loading your projects...</p>
                 </div>
               ) : projects.length === 0 ? (
-                <div className="bg-surface-bright rounded-xl border border-outline-variant p-12 text-center flex flex-col items-center justify-center">
+                <div className="bg-surface-bright rounded-xl border border-outline-variant px-8 py-12 text-center flex flex-col items-center justify-center">
                   <span className="material-symbols-outlined text-[3.5rem] text-outline mb-3">
                     folder_open
                   </span>
                   <h2 className="font-h2 text-h2 text-on-surface mb-2">No saved projects yet</h2>
-                  <p className="text-on-surface-variant max-w-md mb-6">
-                    Upload a `.zip` archive or import a public GitHub repository to create your first persistent workspace.
+                  <p className="text-on-surface-variant w-full max-w-[32rem] text-center leading-relaxed mb-6">
+                    Upload a{" "}
+                    <code className="font-code text-xs bg-surface-container px-1.5 py-0.5 rounded border border-outline-variant text-on-surface">
+                      .zip
+                    </code>{" "}
+                    archive or import a public GitHub repository to create your first persistent workspace.
                   </p>
                   <Link
                     href="/"

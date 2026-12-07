@@ -200,7 +200,7 @@ function HomeContent() {
                   Import Repository
                 </h2>
 
-                <div className="flex items-center justify-center bg-surface-container rounded-md p-1 mb-6 w-full max-w-xs mx-auto">
+                <div className="flex items-center justify-center bg-surface-container rounded-md p-1 mb-6 w-full max-w-[20rem] mx-auto">
                   <button
                     onClick={() => setActiveTab("zip")}
                     disabled={isUploading}

@@ -460,7 +460,7 @@ export function GraphCanvas({
       ref={containerRef} 
       className={isFullscreen ? "flex flex-col bg-surface overflow-hidden w-screen h-screen" : "flex-1 flex flex-col bg-surface relative overflow-hidden"}
     >
-      <div className="p-lg flex justify-between items-center z-10 relative pointer-events-none">
+      <div className="p-[var(--space-lg)] flex justify-between items-center z-10 relative pointer-events-none">
         <div className="pointer-events-auto">
           <h1 className="font-h1 text-h1 text-on-surface">
             System Architecture Map
@@ -505,7 +505,7 @@ export function GraphCanvas({
         </div>
       </div>
 
-      <div className="px-lg pb-4 flex flex-wrap gap-4 z-10 relative pointer-events-none items-center">
+      <div className="px-[var(--space-lg)] pb-4 flex flex-wrap gap-4 z-10 relative pointer-events-none items-center">
         <div className="pointer-events-auto flex items-center gap-3 bg-surface-bright border border-outline-variant rounded-md px-3 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all">
           <span className="material-symbols-outlined text-outline">search</span>
           <input 
