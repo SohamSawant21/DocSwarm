@@ -251,22 +251,45 @@ async def process_audit_batch(files_chunk: List[Dict[str, str]]) -> List[Dict[st
         print(f"Gemini Audit Error: {e}")
         return []
 
-async def run_audit_pipeline(extract_dir: str, files_data: Dict[str, Any]) -> Dict[str, Any]:
+async def run_audit_pipeline(
+    extract_dir: str,
+    files_data: Dict[str, Any],
+    telemetry_out: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     from utils.cache import get_cached_audit, set_cached_audit
     flagged_files = []
     final_audit_results = {}
-    
+
+    static_triage_flagged = 0
+    static_triage_skipped = 0
+    audit_cache_hits = 0
+    audit_llm_files_analyzed = 0
+    audit_llm_batches = 0
+
+    def _write_telemetry() -> None:
+        if telemetry_out is not None:
+            telemetry_out.update({
+                "static_triage_flagged": static_triage_flagged,
+                "static_triage_skipped": static_triage_skipped,
+                "audit_cache_hits": audit_cache_hits,
+                "audit_llm_files_analyzed": audit_llm_files_analyzed,
+                "audit_llm_batches": audit_llm_batches,
+                "audit_llm_calls_avoided": static_triage_skipped + audit_cache_hits,
+            })
+
     for path, data in files_data.items():
         flags = data.get("audit_flags", {})
         file_hash = data.get("file_hash")
-        
+
         if flags.get("is_suspicious"):
+            static_triage_flagged += 1
             cached_result = get_cached_audit(file_hash) if file_hash else None
             if cached_result:
+                audit_cache_hits += 1
                 cached_result["file_path"] = path
                 final_audit_results[path] = cached_result
                 continue
-                
+
             filepath = os.path.join(extract_dir, path)
             try:
                 with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
@@ -276,31 +299,37 @@ async def run_audit_pipeline(extract_dir: str, files_data: Dict[str, Any]) -> Di
                 flagged_files.append({"path": path, "content": content, "hash": file_hash})
             except Exception:
                 pass
+        else:
+            static_triage_skipped += 1
 
     if not flagged_files or not client:
+        _write_telemetry()
         return final_audit_results
-        
+
     MAX_CHARS_PER_BATCH = 150000
     batches = []
     current_batch = []
     current_len = 0
-    
+
     for f in flagged_files:
         file_len = len(f["content"])
         if current_batch and current_len + file_len > MAX_CHARS_PER_BATCH:
             batches.append(current_batch)
             current_batch = []
             current_len = 0
-            
+
         current_batch.append(f)
         current_len += file_len
-        
+
     if current_batch:
         batches.append(current_batch)
-        
+
+    audit_llm_batches = len(batches)
+    audit_llm_files_analyzed = len(flagged_files)
+
     tasks = [process_audit_batch(b) for b in batches]
     batch_results = await asyncio.gather(*tasks, return_exceptions=True)
-    
+
     for res in batch_results:
         if isinstance(res, Exception):
             print(f"Batch failed: {res}")
@@ -308,12 +337,13 @@ async def run_audit_pipeline(extract_dir: str, files_data: Dict[str, Any]) -> Di
         for file_res in res:
             path = file_res["file_path"]
             final_audit_results[path] = file_res
-            
+
             # Avoid caching error fallbacks
             is_fallback = any(f.get("issue_type") == "Error" for f in file_res.get("findings", []))
-            
+
             file_hash = next((f["hash"] for f in flagged_files if f["path"] == path), None)
             if file_hash and not is_fallback:
                 set_cached_audit(file_hash, file_res)
-            
+
+    _write_telemetry()
     return final_audit_results
