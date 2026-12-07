@@ -18,6 +18,10 @@ export const endpoints = {
   projects: `${API_BASE_URL}/api/projects`,
   projectById: (projectId: string) => `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}`,
   projectMessages: (projectId: string) => `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/messages`,
+  projectIntelligence: (projectId: string) =>
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/intelligence`,
+  projectImpact: (projectId: string, filepath: string) =>
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/impact?filepath=${encodeURIComponent(filepath)}`,
 };
 
 export async function apiFetch(

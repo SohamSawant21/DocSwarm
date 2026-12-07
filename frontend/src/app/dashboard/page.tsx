@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { TopAppBar } from "@/components/TopAppBar";
@@ -27,7 +27,12 @@ function DashboardContent() {
     uploadId,
     isRestoring,
     restoreSession,
+    intelligence,
+    isIntelligenceLoading,
+    fetchProjectIntelligence,
   } = useStore();
+
+  const fetchedIntelligenceForRef = useRef<string | null>(null);
 
   const [rightPanelWidth, setRightPanelWidth] = useState(400);
   const [isResizing, setIsResizing] = useState(false);
@@ -76,6 +81,18 @@ function DashboardContent() {
       });
     }
   }, [isHydrated, user, graphData, isRestoring, restoreSession, router]);
+
+  useEffect(() => {
+    if (!isHydrated || !user || !graphData?.session_id) return;
+    if (intelligence !== null) {
+      fetchedIntelligenceForRef.current = graphData.session_id;
+      return;
+    }
+    if (!isIntelligenceLoading && fetchedIntelligenceForRef.current !== graphData.session_id) {
+      fetchedIntelligenceForRef.current = graphData.session_id;
+      void fetchProjectIntelligence(graphData.session_id);
+    }
+  }, [isHydrated, user, graphData?.session_id, intelligence, isIntelligenceLoading, fetchProjectIntelligence]);
 
   const handleReset = () => {
     reset();

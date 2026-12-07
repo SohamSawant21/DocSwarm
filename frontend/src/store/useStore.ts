@@ -2,11 +2,19 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { apiFetch, endpoints } from "@/lib/api";
 import type {
+  BlastRadiusReport,
   FileAuditResult,
+  GraphIntelligenceReport,
+  GraphOverlayMode,
   HydratedProjectResponse,
+  PipelineTelemetry,
+  ProjectIntelligenceResponse,
   ProjectSummary,
   UploadResponse,
 } from "@/types";
+
+let intelligenceReqSeq = 0;
+let blastRadiusReqSeq = 0;
 
 interface AppState {
   graphData: UploadResponse | null;
@@ -22,6 +30,16 @@ interface AppState {
   isProjectsLoading: boolean;
   isRestoring: boolean;
 
+  intelligence: GraphIntelligenceReport | null;
+  telemetry: PipelineTelemetry | null;
+  isIntelligenceLoading: boolean;
+  graphOverlayMode: GraphOverlayMode;
+  activeCycleId: string | null;
+  blastRadius: BlastRadiusReport | null;
+  blastRadiusTarget: string | null;
+  isBlastRadiusLoading: boolean;
+  blastRadiusError: string | null;
+
   setGraphData: (data: UploadResponse | null, taskId?: string, projectName?: string | null) => void;
   setSelectedNodeId: (id: string | null) => void;
   setCachedDocsMarkdown: (docs: string | null) => void;
@@ -33,6 +51,11 @@ interface AppState {
   deleteProject: (projectId: string) => Promise<boolean>;
   incrementUploadId: () => void;
   restoreSession: () => Promise<boolean>;
+  fetchProjectIntelligence: (projectId: string) => Promise<void>;
+  simulateBlastRadius: (projectId: string, filepath: string) => Promise<void>;
+  setGraphOverlayMode: (mode: GraphOverlayMode) => void;
+  setActiveCycleId: (cycleId: string | null) => void;
+  clearBlastRadius: () => void;
 }
 
 function normalizeAuditResults(
@@ -44,6 +67,18 @@ function normalizeAuditResults(
   }
   return raw;
 }
+
+const INITIAL_OVERLAY_STATE = {
+  intelligence: null as GraphIntelligenceReport | null,
+  telemetry: null as PipelineTelemetry | null,
+  isIntelligenceLoading: false,
+  graphOverlayMode: "standard" as GraphOverlayMode,
+  activeCycleId: null as string | null,
+  blastRadius: null as BlastRadiusReport | null,
+  blastRadiusTarget: null as string | null,
+  isBlastRadiusLoading: false,
+  blastRadiusError: null as string | null,
+};
 
 export const useStore = create<AppState>()(
   persist(
@@ -60,8 +95,11 @@ export const useStore = create<AppState>()(
       projects: [],
       isProjectsLoading: false,
       isRestoring: false,
+      ...INITIAL_OVERLAY_STATE,
 
       setGraphData: (data, taskId, projectName) => {
+        intelligenceReqSeq += 1;
+        blastRadiusReqSeq += 1;
         set((state) => ({
           graphData: data,
           activeProjectId: data?.session_id ?? null,
@@ -71,6 +109,7 @@ export const useStore = create<AppState>()(
           activeFileContent: null,
           cachedDocsMarkdown: null,
           uploadId: state.uploadId + 1,
+          ...INITIAL_OVERLAY_STATE,
         }));
       },
 
@@ -90,7 +129,9 @@ export const useStore = create<AppState>()(
         get().resetWorkspace();
       },
 
-      resetWorkspace: () =>
+      resetWorkspace: () => {
+        intelligenceReqSeq += 1;
+        blastRadiusReqSeq += 1;
         set((state) => ({
           graphData: null,
           selectedNodeId: null,
@@ -104,7 +145,9 @@ export const useStore = create<AppState>()(
           isProjectsLoading: false,
           isRestoring: false,
           uploadId: state.uploadId + 1,
-        })),
+          ...INITIAL_OVERLAY_STATE,
+        }));
+      },
 
       incrementUploadId: () => set((state) => ({ uploadId: state.uploadId + 1 })),
 
@@ -148,6 +191,8 @@ export const useStore = create<AppState>()(
       },
 
       loadProject: async (projectId: string) => {
+        intelligenceReqSeq += 1;
+        blastRadiusReqSeq += 1;
         set({ isRestoring: true });
         try {
           const res = await apiFetch(endpoints.projectById(projectId));
@@ -160,6 +205,7 @@ export const useStore = create<AppState>()(
               selectedNodeId: null,
               activeFileContent: null,
               cachedDocsMarkdown: null,
+              ...INITIAL_OVERLAY_STATE,
             });
             return false;
           }
@@ -171,6 +217,7 @@ export const useStore = create<AppState>()(
               currentTaskId: null,
               activeProjectName: null,
               graphData: null,
+              ...INITIAL_OVERLAY_STATE,
             });
             return false;
           }
@@ -194,6 +241,9 @@ export const useStore = create<AppState>()(
             activeFileContent: null,
             isFileLoading: false,
             uploadId: state.uploadId + 1,
+            ...INITIAL_OVERLAY_STATE,
+            intelligence: project.intelligence ?? null,
+            telemetry: project.telemetry ?? null,
           }));
           return true;
         } catch {
@@ -205,6 +255,7 @@ export const useStore = create<AppState>()(
             selectedNodeId: null,
             activeFileContent: null,
             cachedDocsMarkdown: null,
+            ...INITIAL_OVERLAY_STATE,
           });
           return false;
         } finally {
@@ -222,6 +273,8 @@ export const useStore = create<AppState>()(
           set((state) => {
             const remaining = state.projects.filter((p) => p.id !== projectId);
             if (state.activeProjectId === projectId) {
+              intelligenceReqSeq += 1;
+              blastRadiusReqSeq += 1;
               return {
                 projects: remaining,
                 graphData: null,
@@ -233,6 +286,7 @@ export const useStore = create<AppState>()(
                 activeProjectName: null,
                 cachedDocsMarkdown: null,
                 uploadId: state.uploadId + 1,
+                ...INITIAL_OVERLAY_STATE,
               };
             }
             return { projects: remaining };
@@ -259,6 +313,8 @@ export const useStore = create<AppState>()(
             const statusData = await res.json();
             if (statusData.status === "completed" && statusData.result) {
               const result: UploadResponse = statusData.result;
+              intelligenceReqSeq += 1;
+              blastRadiusReqSeq += 1;
               set((state) => ({
                 graphData: result,
                 activeProjectId: result.session_id,
@@ -266,6 +322,7 @@ export const useStore = create<AppState>()(
                 activeFileContent: null,
                 cachedDocsMarkdown: null,
                 uploadId: state.uploadId + 1,
+                ...INITIAL_OVERLAY_STATE,
               }));
               return true;
             }
@@ -276,6 +333,8 @@ export const useStore = create<AppState>()(
           }
         }
 
+        intelligenceReqSeq += 1;
+        blastRadiusReqSeq += 1;
         set({
           activeProjectId: null,
           currentTaskId: null,
@@ -285,8 +344,103 @@ export const useStore = create<AppState>()(
           activeFileContent: null,
           cachedDocsMarkdown: null,
           isFileLoading: false,
+          ...INITIAL_OVERLAY_STATE,
         });
         return false;
+      },
+
+      fetchProjectIntelligence: async (projectId: string) => {
+        const reqSeq = ++intelligenceReqSeq;
+        set({ isIntelligenceLoading: true });
+        try {
+          const res = await apiFetch(endpoints.projectIntelligence(projectId));
+          if (!res.ok) return;
+          const payload: ProjectIntelligenceResponse = await res.json();
+          if (reqSeq !== intelligenceReqSeq || get().activeProjectId !== projectId) {
+            return;
+          }
+          set({
+            intelligence: payload.intelligence,
+            telemetry: payload.telemetry,
+          });
+        } catch {
+          // Non-fatal: workspace graph remains usable without intelligence overlay
+        } finally {
+          if (reqSeq === intelligenceReqSeq) {
+            set({ isIntelligenceLoading: false });
+          }
+        }
+      },
+
+      simulateBlastRadius: async (projectId: string, filepath: string) => {
+        const reqSeq = ++blastRadiusReqSeq;
+        set({
+          graphOverlayMode: "blast_radius",
+          blastRadiusTarget: filepath,
+          isBlastRadiusLoading: true,
+          blastRadiusError: null,
+        });
+        try {
+          const res = await apiFetch(endpoints.projectImpact(projectId, filepath));
+          if (reqSeq !== blastRadiusReqSeq || get().activeProjectId !== projectId) {
+            return;
+          }
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            set({
+              blastRadius: null,
+              blastRadiusError:
+                (typeof errBody.detail === "string" && errBody.detail) ||
+                "Unable to compute blast radius for this file.",
+            });
+            return;
+          }
+          const report: BlastRadiusReport = await res.json();
+          if (reqSeq !== blastRadiusReqSeq || get().activeProjectId !== projectId) {
+            return;
+          }
+          set({
+            blastRadius: report,
+            blastRadiusTarget: filepath,
+            blastRadiusError: null,
+          });
+        } catch {
+          if (reqSeq === blastRadiusReqSeq) {
+            set({
+              blastRadius: null,
+              blastRadiusError: "Could not connect to backend to compute blast radius.",
+            });
+          }
+        } finally {
+          if (reqSeq === blastRadiusReqSeq) {
+            set({ isBlastRadiusLoading: false });
+          }
+        }
+      },
+
+      setGraphOverlayMode: (mode: GraphOverlayMode) => {
+        if (mode === "standard") {
+          set({
+            graphOverlayMode: mode,
+            activeCycleId: null,
+            blastRadiusError: null,
+          });
+        } else {
+          set({ graphOverlayMode: mode });
+        }
+      },
+
+      setActiveCycleId: (cycleId: string | null) => set({ activeCycleId: cycleId }),
+
+      clearBlastRadius: () => {
+        blastRadiusReqSeq += 1;
+        set({
+          blastRadius: null,
+          blastRadiusTarget: null,
+          isBlastRadiusLoading: false,
+          blastRadiusError: null,
+          graphOverlayMode: "standard",
+        });
       },
     }),
     {
