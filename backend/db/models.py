@@ -82,6 +82,8 @@ class Project(Base):
     repo_map: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     docs_markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     audit_results_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    intelligence_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    telemetry_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
     last_accessed: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
 

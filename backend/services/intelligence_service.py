@@ -1,5 +1,6 @@
 from collections import deque
 from datetime import datetime, timezone
+import json
 import os
 from typing import Any
 
@@ -847,3 +848,23 @@ def build_pipeline_telemetry(
         stage_durations_ms=dict(stage_durations_ms or {}),
     )
     return telemetry.model_dump()
+
+
+def get_or_backfill_project_intelligence(project: Any, db: Any) -> tuple[dict, dict | None]:
+    """Return cached intelligence & telemetry or lazily backfill intelligence for pre-G2 projects."""
+    telemetry = json.loads(project.telemetry_json) if project.telemetry_json else None
+
+    if project.intelligence_json:
+        return json.loads(project.intelligence_json), telemetry
+
+    graph_payload = json.loads(project.graph_json or '{"nodes": [], "edges": []}')
+    files_data = json.loads(project.files_json or "{}")
+    audit_results = json.loads(project.audit_results_json or "{}")
+
+    G = build_digraph_from_payload(graph_payload, files_data)
+    intelligence = analyze_graph_intelligence(G, files_data, audit_results)
+
+    project.intelligence_json = json.dumps(intelligence)
+    db.commit()
+
+    return intelligence, telemetry

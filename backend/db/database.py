@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Generator
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 load_dotenv()
@@ -40,9 +40,29 @@ class Base(DeclarativeBase):
     pass
 
 
+def ensure_project_intelligence_columns(target_engine=None) -> None:
+    """Idempotently add intelligence_json and telemetry_json columns to existing projects tables."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    if "projects" not in inspector.get_table_names():
+        return
+
+    existing_cols = {col["name"] for col in inspector.get_columns("projects")}
+    missing_cols = [
+        col for col in ("intelligence_json", "telemetry_json") if col not in existing_cols
+    ]
+    if not missing_cols:
+        return
+
+    with eng.begin() as conn:
+        for col in missing_cols:
+            conn.execute(text(f"ALTER TABLE projects ADD COLUMN {col} TEXT"))
+
+
 def init_db() -> None:
     import db.models  # noqa: F401 - register ORM models before create_all
     Base.metadata.create_all(bind=engine)
+    ensure_project_intelligence_columns(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

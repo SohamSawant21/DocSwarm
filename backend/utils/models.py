@@ -237,3 +237,10 @@ class PipelineTelemetry(BaseModel):
     audit_llm_calls_avoided: int
     duration_ms: int
     stage_durations_ms: dict[str, int]
+
+
+class ProjectIntelligenceResponse(BaseModel):
+    project_id: str
+    project_name: str
+    intelligence: GraphIntelligenceReport
+    telemetry: Optional[PipelineTelemetry] = None

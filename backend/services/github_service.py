@@ -1,4 +1,5 @@
 import os
+import time
 import httpx
 from typing import Optional
 
@@ -83,7 +84,9 @@ async def process_github_task(
 
     try:
         _update_project(session_factory, project_id, message="Downloading repository from GitHub...")
+        t_download = time.perf_counter()
         await download_github_repo(owner, repo, zip_path)
+        github_download_ms = int(round((time.perf_counter() - t_download) * 1000))
 
         # Once downloaded, hand over to process_upload_task
         await process_upload_task(
@@ -94,6 +97,7 @@ async def process_github_task(
             extract_dir,
             zip_path,
             session_factory,
+            github_download_ms=github_download_ms,
         )
     except Exception as e:
         _update_project(

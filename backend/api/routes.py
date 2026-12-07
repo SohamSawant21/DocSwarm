@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 
 import networkx as nx
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.deps import get_current_user
@@ -21,12 +21,19 @@ from services.ai_service import (
 )
 from services.docs_service import generate_project_docs
 from services.github_service import process_github_task
+from services.intelligence_service import (
+    build_digraph_from_payload,
+    compute_blast_radius,
+    get_or_backfill_project_intelligence,
+)
 from services.upload_service import process_upload_task
 from utils.models import (
+    BlastRadiusReport,
     ChatMessageResponse,
     ChatRequest,
     DocsRequest,
     GithubImportRequest,
+    ProjectIntelligenceResponse,
     ProjectSummary,
 )
 from utils.storage import delete_project_workspace, get_project_workspace_dir
@@ -604,6 +611,12 @@ async def get_project_detail(
     db: Session = Depends(get_db),
 ):
     project = _get_owned_project(db, project_id, current_user.id)
+
+    intelligence = None
+    telemetry = None
+    if project.status == "completed":
+        intelligence, telemetry = get_or_backfill_project_intelligence(project, db)
+
     project.last_accessed = datetime.now(timezone.utc)
     db.commit()
     db.refresh(project)
@@ -628,9 +641,62 @@ async def get_project_detail(
         "file_tree": file_tree,
         "audit_results": audit_results,
         "docs_markdown": project.docs_markdown,
+        "intelligence": intelligence,
+        "telemetry": telemetry,
         "created_at": project.created_at,
         "last_accessed": project.last_accessed,
     }
+
+
+@router.get("/api/projects/{project_id}/intelligence", response_model=ProjectIntelligenceResponse)
+async def get_project_intelligence(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    if project.status != "completed":
+        raise HTTPException(status_code=409, detail="Project analysis is not completed yet")
+
+    intelligence, telemetry = get_or_backfill_project_intelligence(project, db)
+    project.last_accessed = datetime.now(timezone.utc)
+    db.commit()
+
+    return {
+        "project_id": project.id,
+        "project_name": project.name,
+        "intelligence": intelligence,
+        "telemetry": telemetry,
+    }
+
+
+@router.get("/api/projects/{project_id}/impact", response_model=BlastRadiusReport)
+async def get_project_file_impact(
+    project_id: str,
+    filepath: str = Query(..., min_length=1),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(db, project_id, current_user.id)
+    if project.status != "completed":
+        raise HTTPException(status_code=409, detail="Project analysis is not completed yet")
+
+    normalized_path = filepath.strip().replace("\\", "/")
+    if not normalized_path:
+        raise HTTPException(status_code=400, detail="Filepath query parameter is required")
+
+    graph_payload = json.loads(project.graph_json or '{"nodes": [], "edges": []}')
+    files_data = json.loads(project.files_json or "{}")
+    G = build_digraph_from_payload(graph_payload, files_data)
+
+    try:
+        blast = compute_blast_radius(G, files_data, normalized_path)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="File not found in project graph")
+
+    project.last_accessed = datetime.now(timezone.utc)
+    db.commit()
+    return blast
 
 
 @router.delete("/api/projects/{project_id}")
