@@ -201,29 +201,89 @@ const getLayoutedElements = (nodes: GraphNode[], edges: GraphEdge[], direction =
 };
 // ---------------------------------
 
-const getLanguage = (filename: string) => {
-  const ext = filename.split(".").pop()?.toLowerCase();
-  switch (ext) {
-    case "js":
-    case "jsx":
-      return "javascript";
-    case "ts":
-    case "tsx":
-      return "typescript";
-    case "py":
-      return "python";
-    case "json":
-      return "json";
-    case "md":
-      return "markdown";
-    case "html":
-      return "html";
-    case "css":
-      return "css";
-    default:
-      return "plaintext";
-  }
+const MONACO_DETECTED_LANGUAGE_MAP: Record<string, string> = {
+  python: "python",
+  javascript: "javascript",
+  typescript: "typescript",
+  tsx: "typescript",
+  java: "java",
+  c: "c",
+  cpp: "cpp",
+  go: "go",
+  json: "json",
+  yaml: "yaml",
+  xml: "xml",
+  markdown: "markdown",
 };
+
+const MONACO_EXTENSION_MAP: Record<string, string> = {
+  py: "python",
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  java: "java",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  hxx: "cpp",
+  go: "go",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  xml: "xml",
+  md: "markdown",
+  toml: "ini",
+  sh: "shell",
+  css: "css",
+  html: "html",
+  sql: "sql",
+};
+
+const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
+  python: "Python",
+  javascript: "JavaScript",
+  typescript: "TypeScript",
+  tsx: "TypeScript",
+  java: "Java",
+  c: "C",
+  cpp: "C++",
+  go: "Go",
+  json: "JSON",
+  yaml: "YAML",
+  xml: "XML",
+  toml: "TOML",
+  markdown: "Markdown",
+  config: "Config",
+  text: "Text",
+  other: "Other",
+};
+
+function getMonacoLanguage(filePath?: string, detectedLanguage?: string): string {
+  if (detectedLanguage) {
+    const mapped = MONACO_DETECTED_LANGUAGE_MAP[detectedLanguage.toLowerCase()];
+    if (mapped) return mapped;
+  }
+  if (!filePath) return "plaintext";
+
+  const baseName = filePath.split("/").pop()?.toLowerCase() ?? "";
+  if (baseName === "dockerfile") return "dockerfile";
+
+  const ext = baseName.includes(".") ? baseName.split(".").pop() ?? "" : "";
+  return MONACO_EXTENSION_MAP[ext] ?? "plaintext";
+}
+
+function formatLanguageLabel(language?: string): string | null {
+  if (!language) return null;
+  const key = language.toLowerCase();
+  return LANGUAGE_DISPLAY_NAMES[key] ?? language;
+}
 
 function getHealthBadgeClasses(grade: string): string {
   switch (grade) {
@@ -1368,9 +1428,22 @@ export function GraphCanvas({
                   const Icon = getIconForFile(selectedNode.label || "").icon;
                   return <Icon size={15} strokeWidth={1.75} className="text-primary shrink-0" />;
                 })()}
-                <h3 className="font-ui-label text-ui-label text-on-surface truncate">
-                  {selectedNode.label}
-                </h3>
+                <div className="min-w-0">
+                  <h3 className="font-ui-label text-ui-label text-on-surface truncate">
+                    {selectedNode.label}
+                  </h3>
+                  {(selectedNode.role || selectedNode.language) && (
+                    <div className="flex items-center gap-1.5 text-[0.65rem] text-on-surface-variant mt-0.5 truncate">
+                      {selectedNode.role && <span className="truncate">{selectedNode.role}</span>}
+                      {selectedNode.role && selectedNode.language && <span>&middot;</span>}
+                      {selectedNode.language && (
+                        <span className="px-1.5 py-0.2 rounded bg-surface-container border border-outline-variant/60 text-on-surface font-medium shrink-0">
+                          {formatLanguageLabel(selectedNode.language)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
               <button
                 className="text-on-surface-variant hover:text-on-surface"
@@ -1504,7 +1577,7 @@ export function GraphCanvas({
               <div className="flex-1 bg-[#1e1e1e] overflow-hidden">
                 <Editor
                   height="100%"
-                  language={getLanguage(selectedNode.id)}
+                  language={getMonacoLanguage(selectedNode.id, selectedNode.language)}
                   theme="vs-dark"
                   value={isFileLoading ? "// Loading..." : activeFileContent || ""}
                   options={{

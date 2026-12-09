@@ -29,6 +29,23 @@ const getCategoryIcon = (issueType: string) => {
   return <AlertTriangle size={18} />;
 };
 
+const DETECTED_FENCE_LANGUAGE_MAP: Record<string, string> = {
+  python: 'python',
+  javascript: 'javascript',
+  typescript: 'typescript',
+  tsx: 'tsx',
+  java: 'java',
+  c: 'c',
+  cpp: 'cpp',
+  go: 'go',
+  json: 'json',
+  yaml: 'yaml',
+  xml: 'xml',
+  toml: 'toml',
+  markdown: 'markdown',
+  text: 'text',
+};
+
 const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   py: 'python',
   ts: 'typescript',
@@ -37,29 +54,56 @@ const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   mjs: 'javascript',
   cjs: 'javascript',
   jsx: 'jsx',
+  java: 'java',
+  c: 'c',
+  h: 'c',
+  cpp: 'cpp',
+  cc: 'cpp',
+  cxx: 'cpp',
+  hpp: 'cpp',
+  hh: 'cpp',
+  hxx: 'cpp',
+  go: 'go',
   json: 'json',
   md: 'markdown',
   css: 'css',
   html: 'html',
   yml: 'yaml',
   yaml: 'yaml',
+  toml: 'toml',
+  xml: 'xml',
   sh: 'bash',
   sql: 'sql',
 };
 
-function getFenceLanguage(filePath?: string): string {
+function getFenceLanguage(filePath?: string, detectedLanguage?: string): string {
+  if (detectedLanguage) {
+    const mapped = DETECTED_FENCE_LANGUAGE_MAP[detectedLanguage.toLowerCase()];
+    if (mapped) return mapped;
+  }
   if (!filePath) return 'text';
-  const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
+  const baseName = filePath.split('/').pop()?.toLowerCase() ?? '';
+  if (baseName === 'dockerfile') return 'dockerfile';
+  if (baseName === 'makefile') return 'makefile';
+  const ext = baseName.includes('.') ? baseName.split('.').pop() ?? '' : '';
   return EXTENSION_LANGUAGE_MAP[ext] ?? 'text';
 }
 
-function formatEvidenceMarkdown(evidence: string, filePath?: string): string {
-  const lang = getFenceLanguage(filePath);
+function formatEvidenceMarkdown(evidence: string, filePath?: string, detectedLanguage?: string): string {
+  const lang = getFenceLanguage(filePath, detectedLanguage);
   const fence = evidence.includes('```') ? '````' : '```';
   return `${fence}${lang}\n${evidence}\n${fence}`;
 }
 
-function FindingCard({ finding, filePath }: { finding: AuditFinding, filePath: string }) {
+function FindingCard({
+  finding,
+  filePath,
+  detectedLanguage,
+}: {
+  finding: AuditFinding;
+  filePath: string;
+  detectedLanguage?: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   
   return (
@@ -96,7 +140,7 @@ function FindingCard({ finding, filePath }: { finding: AuditFinding, filePath: s
             
             <h4 className="text-sm font-bold text-on-surface mb-2 uppercase tracking-wider">Evidence</h4>
             <div className="mb-4">
-              <MarkdownViewer content={formatEvidenceMarkdown(finding.evidence, filePath)} />
+              <MarkdownViewer content={formatEvidenceMarkdown(finding.evidence, filePath, detectedLanguage)} />
             </div>
             
             <h4 className="text-sm font-bold text-on-surface mb-2 uppercase tracking-wider">Recommended Remediation</h4>
@@ -217,7 +261,12 @@ function AuditContent() {
                   </div>
                 ) : (
                   findings.map((item, idx) => (
-                    <FindingCard key={`${item.filePath}-${idx}`} finding={item.finding} filePath={item.filePath} />
+                    <FindingCard
+                      key={`${item.filePath}-${idx}`}
+                      finding={item.finding}
+                      filePath={item.filePath}
+                      detectedLanguage={graphData?.files?.[item.filePath]?.language}
+                    />
                   ))
                 )}
               </div>

@@ -59,6 +59,79 @@ function formatStageLabel(stage: string): string {
     .join(" ");
 }
 
+const INSIGHTS_CONFIG_BASENAMES = new Set([
+  "requirements.txt",
+  "go.mod",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "cmakelists.txt",
+  "makefile",
+  "dockerfile",
+]);
+
+const INSIGHTS_EXT_LANGUAGE_MAP: Record<string, string> = {
+  py: "python",
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  java: "java",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  hxx: "cpp",
+  go: "go",
+  md: "markdown",
+  txt: "text",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  xml: "xml",
+};
+
+const LANGUAGE_META: Record<string, { label: string; color: string }> = {
+  python: { label: "Python", color: "#3b82f6" },
+  typescript: { label: "TypeScript", color: "#4f46e5" },
+  javascript: { label: "JavaScript", color: "#d97706" },
+  java: { label: "Java", color: "#c2410c" },
+  c: { label: "C", color: "#64748b" },
+  cpp: { label: "C++", color: "#0d9488" },
+  go: { label: "Go", color: "#0891b2" },
+  json: { label: "JSON", color: "#78716c" },
+  yaml: { label: "YAML", color: "#8b5cf6" },
+  toml: { label: "TOML", color: "#78716c" },
+  xml: { label: "XML", color: "#78716c" },
+  markdown: { label: "Markdown", color: "#9ca3af" },
+  config: { label: "Config", color: "#78716c" },
+  text: { label: "Text", color: "#a1a1aa" },
+  other: { label: "Other", color: "#a1a1aa" },
+};
+
+function inferInsightsLanguage(filePath: string, fileLanguage?: string): string {
+  if (fileLanguage) {
+    const norm = fileLanguage.toLowerCase();
+    return norm === "tsx" ? "typescript" : norm;
+  }
+  const baseName = filePath.split("/").pop()?.toLowerCase() ?? "";
+  if (INSIGHTS_CONFIG_BASENAMES.has(baseName)) return "config";
+  const ext = baseName.includes(".") ? baseName.split(".").pop() ?? "" : "";
+  return INSIGHTS_EXT_LANGUAGE_MAP[ext] ?? "other";
+}
+
+function getLanguageDisplay(key: string): { label: string; color: string } {
+  const norm = key.toLowerCase();
+  if (LANGUAGE_META[norm]) return LANGUAGE_META[norm];
+  return { label: key.charAt(0).toUpperCase() + key.slice(1), color: "#94a3b8" };
+}
+
 function InsightsContent() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
@@ -121,6 +194,43 @@ function InsightsContent() {
       return a.file_path.localeCompare(b.file_path);
     });
   }, [intelligence?.bottlenecks, sortKey, sortDir]);
+
+  const languageBreakdown = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const telemetryMap = telemetry?.language_breakdown;
+
+    if (telemetryMap && Object.keys(telemetryMap).length > 0) {
+      for (const [lang, count] of Object.entries(telemetryMap)) {
+        if (count > 0) {
+          const norm = lang.toLowerCase() === "tsx" ? "typescript" : lang.toLowerCase();
+          counts[norm] = (counts[norm] ?? 0) + count;
+        }
+      }
+    } else if (graphData?.files) {
+      for (const [filePath, meta] of Object.entries(graphData.files)) {
+        const lang = inferInsightsLanguage(filePath, meta?.language);
+        counts[lang] = (counts[lang] ?? 0) + 1;
+      }
+    }
+
+    const total = Object.values(counts).reduce((acc, n) => acc + n, 0);
+    const items = Object.entries(counts)
+      .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])))
+      .map(([key, count]) => {
+        const meta = getLanguageDisplay(key);
+        const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+        return {
+          key,
+          label: meta.label,
+          color: meta.color,
+          count,
+          pct,
+          exactPct: total > 0 ? (count / total) * 100 : 0,
+        };
+      });
+
+    return { total, items };
+  }, [telemetry?.language_breakdown, graphData]);
 
   const handleSort = (key: BottleneckSortKey) => {
     if (sortKey === key) {
@@ -310,6 +420,63 @@ function InsightsContent() {
                         })}
                       </div>
                     </div>
+                  </section>
+
+                  {/* 2b. Codebase Languages Card */}
+                  <section className="bg-surface p-6 rounded-xl border border-outline-variant shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-xl font-bold text-on-surface">Codebase Languages</h2>
+                        <p className="text-sm text-on-surface-variant mt-0.5">
+                          Multi-language file distribution across parsed repository modules.
+                        </p>
+                      </div>
+                      {languageBreakdown.total > 0 && (
+                        <span className="text-xs font-medium text-on-surface-variant">
+                          {languageBreakdown.total} parsed file
+                          {languageBreakdown.total === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </div>
+
+                    {languageBreakdown.total === 0 ? (
+                      <p className="text-sm text-on-surface-variant">
+                        No parsed source files available for language breakdown.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="h-2.5 rounded-full overflow-hidden flex bg-surface-variant">
+                          {languageBreakdown.items.map((item) => (
+                            <div
+                              key={item.key}
+                              style={{
+                                width: `${item.exactPct}%`,
+                                backgroundColor: item.color,
+                              }}
+                              title={`${item.label}: ${item.count} (${item.pct}%)`}
+                            />
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {languageBreakdown.items.map((item) => (
+                            <div
+                              key={item.key}
+                              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-surface-container-low border border-surface-variant text-xs"
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: item.color }}
+                              />
+                              <span className="font-medium text-on-surface">{item.label}</span>
+                              <span className="font-code text-on-surface-variant">
+                                {item.count} ({item.pct}%)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </section>
 
                   {/* 3. Circular Dependencies Panel */}

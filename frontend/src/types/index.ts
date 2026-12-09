@@ -30,6 +30,7 @@ export interface FileData {
   content?: string;
   role?: string;
   size?: number;
+  language?: string;
   file_hash?: string | null;
   audit_flags?: AuditFlags;
 }
@@ -282,6 +283,7 @@ export interface PipelineTelemetry {
   audit_llm_calls_avoided: number;
   duration_ms: number;
   stage_durations_ms: Record<string, number>;
+  language_breakdown?: Record<string, number>;
 }
 
 export interface ProjectIntelligenceResponse {
