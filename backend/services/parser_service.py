@@ -338,7 +338,7 @@ def process_file_task(task: tuple[str, str]) -> dict[str, Any]:
 
         imports = _format_display_imports(ast_language, ast_imports)
         role = classify_role(node_id, content)
-        audit_flags = scan_file_content(filepath, content)
+        audit_flags = scan_file_content(node_id, content, language=ast_language)
 
         return {
             "node_id": node_id,
