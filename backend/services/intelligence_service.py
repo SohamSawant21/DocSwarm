@@ -60,6 +60,18 @@ FRAMEWORK_ENTRY_BASENAMES = {
     "eslint.config.mjs",
     "vite.config.ts",
     "index.html",
+    "main.go",
+    "main.c",
+    "main.cpp",
+    "main.cc",
+    "main.java",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "cmakelists.txt",
+    "makefile",
+    "dockerfile",
 }
 
 SEVERITY_RANK = {
@@ -153,7 +165,15 @@ def _is_expected_non_imported_file(file_path: str, role: str) -> bool:
         or "/tests/" in padded_path
         or basename.startswith("test_")
         or basename.endswith("_test.py")
+        or basename.endswith("_test.go")
+        or basename.endswith("test.java")
+        or basename.endswith("tests.java")
+        or basename.endswith("_test.cpp")
+        or basename.endswith("_test.c")
     ):
+        return True
+
+    if basename.endswith("application.java"):
         return True
 
     return basename in FRAMEWORK_ENTRY_BASENAMES
@@ -833,8 +853,15 @@ def build_pipeline_telemetry(
     audit_llm_batches: int = 0,
     duration_ms: int = 0,
     stage_durations_ms: dict[str, int] | None = None,
+    language_breakdown: dict[str, int] | None = None,
 ) -> dict:
     """Construct and validate a PipelineTelemetry payload."""
+    sorted_languages = dict(
+        sorted(
+            ((str(k), int(v)) for k, v in (language_breakdown or {}).items()),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+    )
     telemetry = PipelineTelemetry(
         total_files_parsed=total_files_parsed,
         total_edges_resolved=total_edges_resolved,
@@ -846,6 +873,7 @@ def build_pipeline_telemetry(
         audit_llm_calls_avoided=static_triage_skipped + audit_cache_hits,
         duration_ms=duration_ms,
         stage_durations_ms=dict(stage_durations_ms or {}),
+        language_breakdown=sorted_languages,
     )
     return telemetry.model_dump()
 

@@ -140,6 +140,11 @@ async def process_upload_task(
         stage_durations_ms["intelligence"] = int(round((time.perf_counter() - t_intel) * 1000))
 
         duration_ms = sum(stage_durations_ms.values())
+        language_breakdown: dict[str, int] = {}
+        for meta in files_data.values():
+            lang = (meta.get("language") or "other") if isinstance(meta, dict) else "other"
+            language_breakdown[lang] = language_breakdown.get(lang, 0) + 1
+
         telemetry_report = build_pipeline_telemetry(
             total_files_parsed=len(files_data),
             total_edges_resolved=G.number_of_edges(),
@@ -150,6 +155,7 @@ async def process_upload_task(
             audit_llm_batches=audit_telemetry.get("audit_llm_batches", 0),
             duration_ms=duration_ms,
             stage_durations_ms=stage_durations_ms,
+            language_breakdown=language_breakdown,
         )
 
         _update_project(

@@ -237,6 +237,7 @@ class PipelineTelemetry(BaseModel):
     audit_llm_calls_avoided: int
     duration_ms: int
     stage_durations_ms: dict[str, int]
+    language_breakdown: dict[str, int] = Field(default_factory=dict)
 
 
 class ProjectIntelligenceResponse(BaseModel):
